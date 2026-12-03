@@ -98,6 +98,13 @@ pub(crate) fn spawn_mpv(
     start: f64,
     paused: bool,
 ) -> std::io::Result<Child> {
+    #[cfg(target_os = "android")]
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unavailable,
+            "mpv CLI not available on Android - use libmpv instead",
+        ));
+    }
     #[cfg(unix)]
     let _ = std::fs::remove_file(sock);
     let mut args: Vec<String> = vec![

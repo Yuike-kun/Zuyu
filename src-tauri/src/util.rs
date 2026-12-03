@@ -7,6 +7,8 @@ fn data_home() -> Option<PathBuf> {
     return std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     #[cfg(windows)]
     return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "android")]
+    return std::env::var_os("HOME").map(PathBuf::from);
 }
 
 fn cache_home() -> Option<PathBuf> {
@@ -14,6 +16,8 @@ fn cache_home() -> Option<PathBuf> {
     return std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
     #[cfg(windows)]
     return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "android")]
+    return std::env::var_os("HOME").map(PathBuf::from);
 }
 
 pub(crate) fn state_dir() -> Option<PathBuf> {
@@ -158,6 +162,10 @@ pub(crate) async fn ensure_mpv() -> std::io::Result<PathBuf> {
     {
         ensure_binary("mpv", "https://github.com/mpv-player/mpv/releases/latest/download/mpv-x86_64-20240626-git-6e35c19.7z").await
     }
+    #[cfg(target_os = "android")]
+    {
+        ensure_binary("mpv", "https://github.com/mpv-player/mpv/releases/latest/download/mpv-android-arm64.tar.xz").await
+    }
     #[cfg(not(target_os = "windows"))]
     {
         ensure_binary("mpv", "https://github.com/mpv-player/mpv/releases/latest/download/mpv").await
@@ -166,5 +174,12 @@ pub(crate) async fn ensure_mpv() -> std::io::Result<PathBuf> {
 
 /// Ensure yt-dlp is available, downloading if needed.
 pub(crate) async fn ensure_yt_dlp() -> std::io::Result<PathBuf> {
-    ensure_binary("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp").await
+    #[cfg(target_os = "android")]
+    {
+        ensure_binary("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_android").await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ensure_binary("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp").await
+    }
 }
