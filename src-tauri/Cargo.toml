@@ -1,0 +1,23 @@
+[package]
+name = "ytm-iced-desktop"
+version = "0.4.0"
+edition = "2021"
+description = "Native YouTube Music client (Tauri + mpv + yt-dlp)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "rt-multi-thread", "time", "fs", "sync", "macros"] }
+souvlaki = "0.9.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+# Standalone workspace so the root iced crate and this app don't interfere.
+[workspace]

@@ -1,0 +1,54 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod engine;
+mod metrics;
+mod model;
+mod mpris;
+mod player;
+mod search;
+mod util;
+
+use std::sync::Mutex;
+
+use engine::{handle_mpris_loop, spawn_engine_loop, AppState, Inner};
+use metrics::MetricsCollector;
+use tauri::Manager;
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let (mpris_tx, mpris_rx) = mpris::spawn_mpris();
+
+            let mut inner = Inner::new();
+            inner.set_mpris(mpris_tx);
+            if let Some(session) = util::load_session() {
+                inner.apply_session(session);
+            }
+
+            app.manage(AppState {
+                inner: Mutex::new(inner),
+                metrics: Mutex::new(MetricsCollector::new()),
+            });
+
+            spawn_engine_loop(app.handle().clone());
+            handle_mpris_loop(app.handle().clone(), mpris_rx);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::init_state,
+            commands::search,
+            commands::play_result,
+            commands::play_queue,
+            commands::toggle,
+            commands::stop,
+            commands::next,
+            commands::prev,
+            commands::seek,
+            commands::set_volume,
+            commands::set_crossfade,
+            commands::system_metrics,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

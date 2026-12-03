@@ -1,2 +1,28 @@
+# ── Rust build output ─────────────────────────────
 /target
+/src-tauri/target
+
+# ── Tauri generated files ─────────────────────────
+/src-tauri/gen
+
+# ── Bundles / installers ──────────────────────────
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.msi
+*.exe
 *.zip
+
+# ── Editors / OS ──────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# ── Local env / logs ──────────────────────────────
+.env
+.env.*
+*.log

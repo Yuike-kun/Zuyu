@@ -10,6 +10,8 @@ tokio = { version = "1", features = ["process", "rt", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+lucide-iced = "0.4.0"
+souvlaki = "0.9.3"
 
 [profile.release]
 opt-level = 3
@@ -18,3 +20,4 @@ strip = true
 
 # Keeps cargo from picking up a stray Cargo.toml in a parent folder.
 [workspace]
+exclude = ["src-tauri"]

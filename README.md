@@ -1,11 +1,64 @@
-# ytm-iced (prototype v0.3)
+# ytm-iced (prototype v0.4)
 
-A native YouTube Music client in Rust with an [iced](https://iced.rs) UI. No webview.
+A native YouTube Music client in Rust. Two front-ends share the same engine (yt-dlp search, mpv playback, MPRIS, crossfade):
 
-- **UI:** iced 0.14 (Nightfly — black/blue)
-- **Search / queue generation:** `yt-dlp`
-- **Playback:** `mpv`, controlled over its JSON IPC socket (audio-only for audio tracks, video enabled for video tracks)
-- **Covers:** thumbnails from `i.ytimg.com`, cached in `~/.cache/ytm-iced/covers`
+- **`frontend/` + `src-tauri/`** — the **new web UI** (Tauri v2 + HTML/CSS/JS). This is the polished, modern interface.
+- **`src/`** — the original iced 0.14 desktop UI (kept for reference).
+
+Engine: `yt-dlp` (search + Mix/radio queue), `mpv` over JSON IPC (audio-only for songs, video for videos), covers from `i.ytimg.com`.
+
+## Web UI (Tauri) — recommended
+
+A dark, modern music-app interface: now-playing hero in the sidebar, queue beneath it, tabbed content (Audio / Video / Radio / Library / Playlists / Settings), and a full transport bar with seek, volume and crossfade. **Settings** lets you switch themes — *Dark*, *Light*, *Midnight* (AMOLED) and *Nord* — persisted locally.
+
+There's also a **Debug** tab (`Ctrl+Shift+D`) with live resource usage: CPU (this app + system), RAM (this app + system), and GPU (busy % + VRAM) read from `/proc`, `nvidia-smi`, or the DRM sysfs (`amdgpu`/`i915`).
+
+### Linux prerequisites (Debian/Ubuntu)
+
+```bash
+sudo apt install -y build-essential curl wget file pkg-config libssl-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+```
+
+(Arch: `sudo pacman -S --needed base-devel webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg`.)
+
+### Run
+
+```bash
+cd src-tauri
+cargo run --release
+```
+
+The frontend is embedded from `../frontend` at compile time, so no Node/npm or dev server is needed.
+
+### Bundle
+
+```bash
+cargo install tauri-cli --version "^2"
+cd src-tauri
+cargo tauri build          # produces AppImage, .deb, .rpm
+```
+
+### Layout
+
+```
+frontend/
+  index.html   markup
+  styles.css   theme + layout (dark, accent gradient, responsive)
+  app.js       rendering + Tauri IPC (invoke/listen)
+src-tauri/
+  src/main.rs      Tauri setup, managed state, engine/MPRIS threads
+  src/commands.rs  #[tauri::command] endpoints (search, play, seek, …)
+  src/engine.rs    playback engine: queue, crossfade, progress loop
+  src/player.rs    mpv process + IPC + crossfade math
+  src/search.rs    yt-dlp search + YouTube Mix queue + disk cache
+  src/mpris.rs     media keys / now-playing (souvlaki)
+  src/util.rs      paths + session persistence
+  tauri.conf.json  window, bundle, frontendDist
+  capabilities/    permissions (core:default)
+```
+
+## Original iced UI (v0.3)
 
 ## Dependencies (Arch Linux)
 
@@ -39,21 +92,28 @@ src/
 ## Features
 
 - **Audio / Video tabs:** search results are split into two independent sources — **Audio** searches **YouTube Music** (`music.youtube.com/search?q=…#songs`) for songs, and **Video** searches YouTube (`ytsearch`, videos only). Audio tracks play audio-only (`--no-video`, `bestaudio`); video tracks play with video output (`best`).
+- **Radio / Discover:** generates endless YouTube Mix queues from any song, artist, or genre.
+- **Library & Playlists:** tabs ready for your saved tracks, albums, artists, and personal playlists (UI scaffolded).
+- **Settings:** dedicated tab for appearance, playback, network, and privacy options.
 - **Infinite scroll:** each tab loads 20 results at a time; scrolling near the bottom fetches the next page. Search pages are cached on disk (`~/.cache/ytm-iced/search`, 24 h TTL) so repeat searches are instant.
 - **Generated queue:** play any result and a queue of related tracks (YouTube's Mix/radio for
   that song) is built automatically. It tops itself up when fewer than ~3 tracks remain, so it
-  keeps going. See the **Queue** tab; click any item to jump to it.
-- **Album covers:** shown in the result list, the queue and the player bar.
+  keeps going. The queue lives in the left sidebar; click any item to jump to it.
+- **Now-playing sidebar:** the left sidebar shows the current track (cover, title, artist) at the
+  top with the queue listed beneath it. On narrow windows it slides in as an overlay via the ☰ button.
+- **Album covers:** shown in the result list, the sidebar (now-playing + queue) and the player bar.
 - **Continue session:** the query, results, queue, position and volume are saved to
   `~/.local/state/ytm-iced/session.json` (every few seconds and on close). On the next launch the
   app restores them, paused. Press ▶ to resume from the saved position.
-- **Crossfade:** the slider in the top-right sets 0-12 s (0 = off, default 5 s). About 15 s
+- **Crossfade:** the slider at the bottom of the sidebar sets 0-12 s (0 = off, default 5 s). About 15 s
   before the fade point the next track is loaded in a second mpv, paused and silent. At the fade
   point it is unpaused and both tracks are ramped with an equal-power curve (constant loudness),
   then the old one is stopped. Pressing next while the next track is already loaded does a short
   (max 3 s) crossfade instead of a hard cut. If the preload fails, it falls back to a normal cut.
-- Play/pause, stop, previous/next, volume, seek (drag the progress slider; releases when you let go), auto-advance.
+- **Controls:** play/pause, stop, previous/next, volume, seek (drag the progress slider; releases when you let go), auto-advance — all using **Lucide SVG icons** (no icon font).
 - **Mini player:** the `▾` button on the player bar collapses it to a slim row (cover, title/artist, prev, play/pause, next); `▴` expands it again.
+- **MPRIS integration:** appears in system media controls (GNOME Shell, KDE Plasma, etc.), responds to media keys (Play/Pause, Next, Prev, Stop, Seek, Volume), shows now-playing with cover art.
+- **AppImage:** single-file download that runs on any Linux distro (glibc ≥ 2.31). No install needed — just `chmod +x` and run.
 - Closing the window stops mpv and saves the session.
 
 ## Known limitations
@@ -63,14 +123,40 @@ src/
 - The generated queue is YouTube's Mix, not YT Music's own radio
 - Crossfade only happens when the next track is already in the queue and loaded in time;
   jumping to a track by clicking it is a hard cut
-- No login / library / playlists, no MPRIS media keys yet
+- Library / Playlists / Settings tabs are UI scaffolds — persistence not yet implemented
 - Keep `yt-dlp` updated; YouTube breaks it regularly
 - Everything forces IPv4 (search, covers, mpv's yt-dlp hook) because broken IPv6 routes are common
+
+## Installation
+
+### AppImage (recommended, any distro)
+```bash
+# Download latest release from GitHub Releases
+chmod +x ytm-iced-*.AppImage
+./ytm-iced-*.AppImage
+```
+Optionally integrate with your desktop:
+```bash
+./ytm-iced-*.AppImage --appimage-install
+```
+
+### From source
+```bash
+git clone https://github.com/yourusername/ytm-iced
+cd ytm-iced
+cargo run --release
+```
+
+### Requirements
+- **mpv** — audio/video playback backend
+- **yt-dlp** — YouTube/YouTube Music extraction
+- **Vulkan** GPU (or set `ICED_BACKEND=tiny-skia` for CPU rendering)
+- **FUSE** (for AppImage) — usually pre-installed
 
 ## Next steps
 
 1. Square album art and YT Music radio (search already uses YouTube Music)
-2. MPRIS media keys and now-playing (`souvlaki`)
+2. Persist Library / Playlists / Settings data (SQLite + cookie auth)
 3. Persist the mini-player state and window size
-4. Library and playlists via cookie auth
+4. MPRIS cover art via `org.mpris.MediaPlayer2.Player.GetIcon`
 # Zuyu

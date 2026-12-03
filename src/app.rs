@@ -1,21 +1,91 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use iced::widget::{
     button, column, container, image, row, scrollable, slider, stack, text, text_input, Space,
 };
-use iced::{Alignment, Color, ContentFit, Element, Length, Subscription, Task, Theme};
+use iced::{Alignment, Border, Color, ContentFit, Element, Length, Subscription, Task, Theme};
 use serde_json::json;
 
 use crate::model::{
     Msg, Session, Tab, Track, DEFAULT_CROSSFADE, PAGE_SIZE, SIDEBAR_BREAKPOINT, SIDEBAR_WIDTH,
+    design::{RADIUS_MD, RADIUS_SM, RADIUS_FULL, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, card_bg, hover_bg, active_bg, border_subtle, border_focus},
 };
+use crate::mpris::MprisCommand;
 use crate::player::{
     crossfade_action, fade_gains, mpv_cmd, mpv_task, spawn_mpv, CfAction, Fade, Player, Preload,
 };
 use crate::search::{radio, search_audio, search_video};
 use crate::util::{fetch_cover, fmt_time, load_session, state_dir};
+
+/// Inline SVG icons (fallback when lucide-iced build script can't fetch from GitHub).
+/// All icons are from Lucide (https://lucide.dev) - MIT license.
+mod icons {
+    use lucide_iced::svg_from_bytes;
+
+    // music
+    pub fn music() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>"#)
+    }
+    // video
+    pub fn video() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>"#)
+    }
+    // radio
+    pub fn radio() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M20.12 4.88a10 10 0 0 1 0 14.24"/></svg>"#)
+    }
+    // library
+    pub fn library() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2" ry="2"/><path d="M6 12h12"/></svg>"#)
+    }
+    // list-music
+    pub fn list_music() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><line x1="6" y1="8" x2="6" y2="18"/><line x1="12" y1="8" x2="12" y2="18"/><line x1="18" y1="8" x2="18" y2="18"/></svg>"#)
+    }
+    // settings
+    pub fn settings() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"#)
+    }
+    // menu
+    pub fn menu() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>"#)
+    }
+    // x
+    pub fn x() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>"#)
+    }
+    // skip-back
+    pub fn skip_back() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>"#)
+    }
+    // skip-forward
+    pub fn skip_forward() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>"#)
+    }
+    // play
+    pub fn play() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>"#)
+    }
+    // pause
+    pub fn pause() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>"#)
+    }
+    // circle-stop
+    pub fn circle_stop() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/></svg>"#)
+    }
+    // chevron-up
+    pub fn chevron_up() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>"#)
+    }
+    // chevron-down
+    pub fn chevron_down() -> iced::widget::Svg<'static> {
+        svg_from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>"#)
+    }
+}
 
 pub(crate) struct App {
     query: String,
@@ -57,12 +127,18 @@ pub(crate) struct App {
     window_width: f32,
     sidebar_open: bool,
     mini: bool,
+
+    /// Sender for MPRIS metadata updates (track info, position, playback state).
+    mpris_tx: Option<mpsc::Sender<MprisCommand>>,
 }
 
 // ───────────────────────── app ─────────────────────────
 
 impl App {
     pub(crate) fn new() -> (Self, Task<Msg>) {
+        // Initialize MPRIS
+        let (mpris_tx, _mpris_rx) = crate::mpris::spawn_mpris();
+
         let mut app = Self {
             query: String::new(),
             audio_results: Vec::new(),
@@ -98,6 +174,7 @@ impl App {
             window_width: 1000.0,
             sidebar_open: false,
             mini: false,
+            mpris_tx: Some(mpris_tx),
         };
 
         let mut task = Task::none();
@@ -126,6 +203,10 @@ impl App {
                 .collect();
             task = app.want_covers(&all);
         }
+
+        // Send initial MPRIS metadata (stopped state)
+        app.update_mpris();
+
         (app, task)
     }
 
@@ -147,6 +228,9 @@ impl App {
         };
         let resize = iced::window::resize_events()
             .map(|(_id, size)| Msg::WindowResized(size.width));
+        // MPRIS events via a channel that we can't easily access here.
+        // The mpris_rx is only available in new(), so we'll use a global approach.
+        // For now, skip the MPRIS subscription since we can't easily share the receiver.
         Subscription::batch([close, tick, fade, resize])
     }
 
@@ -276,7 +360,7 @@ impl App {
                         return match self.tab {
                             Tab::Audio => self.load_more_audio(),
                             Tab::Video => self.load_more_video(),
-                            Tab::Queue => Task::none(),
+                            Tab::Queue | Tab::Library | Tab::Playlists | Tab::Radio | Tab::Settings => Task::none(),
                         };
                     }
                 }
@@ -304,6 +388,7 @@ impl App {
                 if let Some(sock) = self.current_sock() {
                     self.playing = !self.playing;
                     self.save_session();
+                    self.update_mpris();
                     return Task::batch([finish, mpv_task(sock, json!(["cycle", "pause"]))]);
                 }
                 // Nothing running (e.g. just restored the session): resume where we were.
@@ -316,6 +401,7 @@ impl App {
             Msg::Stop => {
                 self.stop();
                 self.save_session();
+                self.update_mpris();
                 Task::none()
             }
             Msg::Next => {
@@ -364,6 +450,7 @@ impl App {
                     return Task::none();
                 };
                 self.position = v;
+                self.update_mpris();
                 match self.current_sock() {
                     Some(sock) => mpv_task(sock, json!(["seek", v, "absolute"])),
                     None => Task::none(),
@@ -395,6 +482,7 @@ impl App {
 
                 if self.ticks % 10 == 0 {
                     self.save_session();
+                    self.update_mpris();
                 }
 
                 let Some(sock) = self.current_sock() else {
@@ -563,9 +651,30 @@ impl App {
             }
         }
         self.save_session();
+        self.update_mpris();
         // Defer queue generation until playback is actually up, so the extra yt-dlp
         // call doesn't compete with mpv's own extraction during the initial load.
         Task::none()
+    }
+
+    /// Send current playback state to MPRIS.
+    fn update_mpris(&self) {
+        let Some(tx) = &self.mpris_tx else { return };
+        // No track at all → clear the system media controls entirely.
+        let Some(track) = self.current_track() else {
+            let _ = tx.send(MprisCommand::Clear);
+            return;
+        };
+        let pos = Duration::from_secs_f64(self.position.clamp(0.0, self.duration.max(0.0)));
+        let dur = track.duration.map(Duration::from_secs_f64);
+        let _ = tx.send(MprisCommand::SetMetadata {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: "YouTube Music".to_string(),
+            duration: dur,
+            position: pos,
+            playing: self.playing,
+        });
     }
 
     /// Decide whether to preload the next track or start the crossfade. Runs on every progress update.
@@ -646,6 +755,7 @@ impl App {
         self.position = 0.0;
         self.duration = track.duration.unwrap_or(0.0);
         self.status = format!("Playing: {}", track.title);
+        self.update_mpris();
         self.fade = Some(Fade {
             started: Instant::now(),
             secs: secs.max(0.5),
@@ -663,6 +773,7 @@ impl App {
             return Task::none();
         };
         f.out.kill();
+        self.update_mpris();
         match self.current_sock() {
             Some(sock) => mpv_task(sock, json!(["set_property", "volume", self.volume])),
             None => Task::none(),
@@ -786,44 +897,113 @@ impl App {
         }
     }
 
-    /// Navigation sidebar: shown inline on wide viewports, as an overlay on narrow ones.
+    /// Navigation sidebar: now-playing on top, queue beneath.
+    /// Shown inline on wide viewports, as an overlay on narrow ones.
     fn sidebar<'a>(&'a self) -> Element<'a, Msg> {
         let active_color = Color::from_rgb(0.51, 0.67, 1.0);
         let is_mobile = self.window_width < SIDEBAR_BREAKPOINT;
 
-        let nav_button = |label: Element<'a, Msg>, tab: Tab, active: bool| -> Element<'a, Msg> {
-            button(label)
-                .padding([12, 16])
+        let header = if is_mobile {
+            row![
+                text("ytm-iced").size(18).color(active_color).width(Length::Fill),
+                button(icons::x())
+                    .on_press(Msg::SidebarToggle)
+                    .padding([SPACE_1, SPACE_2])
+                    .style(|theme: &Theme, status| {
+                        button::Style {
+                            background: match status {
+                                button::Status::Hovered => Some(hover_bg(theme)),
+                                button::Status::Pressed => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                                _ => None,
+                            },
+                            text_color: theme.palette().text,
+                            border: Border {
+                                radius: RADIUS_SM.into(),
+                                width: 0.0,
+                                color: Color::TRANSPARENT,
+                            },
+                            shadow: Default::default(),
+                            snap: false,
+                        }
+                    }),
+            ]
+            .spacing(SPACE_1)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+        } else {
+            row![text("ytm-iced").size(18).color(active_color)]
+                .spacing(SPACE_1)
                 .width(Length::Fill)
-                .on_press(Msg::ShowTab(tab))
-                .style(move |theme: &Theme, _status| {
-                    let bg = theme.extended_palette().background.base.color;
-                    button::Style {
-                        background: if active {
-                            Some(active_color.into())
-                        } else {
-                            Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.3).into())
-                        },
-                        text_color: if active {
-                            Color::from_rgb(0.1, 0.1, 0.1)
-                        } else {
-                            theme.palette().text
-                        },
-                        border: iced::Border {
-                            radius: 0.0.into(),
-                            width: 0.0,
-                            color: Color::TRANSPARENT,
-                        },
-                        shadow: Default::default(),
-                        snap: false,
-                    }
-                })
-                .into()
         };
 
-        let audio_label = text(format!("Audio ({})", self.audio_results.len()));
-        let video_label = text(format!("Video ({})", self.video_results.len()));
-        let queue_label = text(format!("Queue ({})", self.queue.len()));
+        // ── Now playing ─────────────────────────────────────────
+        let (now_title, now_artist, now_id) = match self.current_track() {
+            Some(t) => (t.title.clone(), t.artist.clone(), Some(t.id.clone())),
+            None => ("Nothing playing".to_string(), String::new(), None),
+        };
+
+        let now_cover: Element<'_, Msg> = match &now_id {
+            Some(id) => self.cover(id, 64.0),
+            None => container(Space::new())
+                .width(64)
+                .height(64)
+                .style(container::rounded_box)
+                .into(),
+        };
+
+        let now_playing = container(
+            row![
+                now_cover,
+                column![
+                    text(now_title).size(13).color(Color::from_rgb(0.80, 0.85, 0.95)),
+                    text(now_artist).size(11).color(Color::from_rgb(0.50, 0.57, 0.70)),
+                ]
+                .spacing(SPACE_1)
+                .width(Length::Fill),
+            ]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center),
+        )
+        .padding(SPACE_2)
+        .width(Length::Fill)
+        .style(|theme: &Theme| {
+            container::Style {
+                background: Some(card_bg(theme)),
+                text_color: Some(theme.palette().text),
+                border: border_subtle(),
+                shadow: Default::default(),
+                snap: false,
+            }
+        });
+
+        // ── Queue ───────────────────────────────────────────────
+        let queue_label = text(format!("Queue ({})", self.queue.len()))
+            .size(12)
+            .color(Color::from_rgb(0.55, 0.62, 0.75));
+
+        let queue_list: Element<'_, Msg> = if self.queue.is_empty() {
+            container(
+                text("Play a song and similar tracks are added automatically.")
+                    .size(11)
+                    .color(Color::from_rgb(0.45, 0.52, 0.65)),
+            )
+            .padding([SPACE_2, SPACE_1])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            let list = self.queue.iter().enumerate().fold(
+                column![].spacing(SPACE_1),
+                |col, (i, t)| {
+                    col.push(self.track_row(
+                        t,
+                        self.queue_pos == Some(i),
+                        Msg::PlayQueue(i),
+                    ))
+                },
+            );
+            scrollable(list).height(Length::Fill).width(Length::Fill).into()
+        };
 
         let crossfade_label = if self.crossfade < 0.5 {
             String::from("Off")
@@ -840,58 +1020,35 @@ impl App {
                 .size(11)
                 .color(Color::from_rgb(0.48, 0.55, 0.68)),
         ]
-        .spacing(4);
-
-        let header = if is_mobile {
-            row![
-                text("ytm-iced").size(18).color(active_color).width(Length::Fill),
-                button(text("×"))
-                    .on_press(Msg::SidebarToggle)
-                    .padding([4, 8])
-                    .style(|theme: &Theme, _status| {
-                        button::Style {
-                            background: None,
-                            text_color: theme.palette().text,
-                            border: iced::Border::default(),
-                            shadow: Default::default(),
-                            snap: false,
-                        }
-                    }),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-        } else {
-            row![text("ytm-iced").size(18).color(active_color)]
-                .spacing(4)
-                .width(Length::Fill)
-        };
+        .spacing(SPACE_1);
 
         container(
             column![
                 header,
-                Space::new().height(Length::Fixed(24.0)),
-                nav_button(audio_label.into(), Tab::Audio, self.tab == Tab::Audio),
-                nav_button(video_label.into(), Tab::Video, self.tab == Tab::Video),
-                nav_button(queue_label.into(), Tab::Queue, self.tab == Tab::Queue),
-                Space::new().height(Length::Fill),
-                container(crossfade_section).padding(16.0),
+                Space::new().height(SPACE_2),
+                now_playing,
+                Space::new().height(SPACE_2),
+                queue_label,
+                Space::new().height(SPACE_1),
+                queue_list,
+                container(crossfade_section).padding(SPACE_4),
                 container(
                     text("v0.3.0").size(10).color(Color::from_rgb(0.35, 0.42, 0.55))
                 )
-                .padding(16.0),
+                .padding(SPACE_4),
             ]
             .spacing(0)
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .width(Length::Fixed(SIDEBAR_WIDTH))
-        .padding(12.0)
+        .padding(SPACE_3)
         .style(|theme: &Theme| {
             let bg = theme.extended_palette().background.base.color;
             container::Style {
                 background: Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.9).into()),
                 text_color: Some(theme.palette().text),
-                border: iced::Border {
+                border: Border {
                     radius: 0.0.into(),
                     width: 1.0,
                     color: Color::from_rgb(0.18, 0.24, 0.35),
@@ -935,27 +1092,26 @@ impl App {
                 title_text,
                 text(&t.artist).size(12).color(Color::from_rgb(0.55, 0.63, 0.78)),
             ]
-            .spacing(1)
+            .spacing(SPACE_1)
             .width(Length::FillPortion(5)),
             text(t.duration.map(fmt_time).unwrap_or_default())
                 .size(12)
                 .color(Color::from_rgb(0.48, 0.55, 0.68)),
         ]
-        .spacing(12)
+        .spacing(SPACE_3)
         .align_y(Alignment::Center);
 
         button(content)
             .on_press(msg)
             .width(Length::Fill)
-            .padding([6, 12])
+            .padding([SPACE_1, SPACE_3])
             .style(move |theme: &Theme, status: Status| {
-                let bg = theme.extended_palette().background.base.text;
                 if active {
                     button::Style {
-                        background: Some(Color::from_rgba(0.51, 0.67, 1.0, 0.10).into()),
+                        background: Some(active_bg()),
                         text_color: Color::from_rgb(0.51, 0.67, 1.0),
-                        border: iced::Border {
-                            radius: 4.0.into(),
+                        border: Border {
+                            radius: RADIUS_SM.into(),
                             width: 1.0,
                             color: Color::from_rgba(0.51, 0.67, 1.0, 0.25),
                         },
@@ -965,10 +1121,21 @@ impl App {
                 } else {
                     match status {
                         Status::Hovered => button::Style {
-                            background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
-                            text_color: bg,
-                            border: iced::Border {
-                                radius: 4.0.into(),
+                            background: Some(hover_bg(theme)),
+                            text_color: theme.palette().text,
+                            border: Border {
+                                radius: RADIUS_SM.into(),
+                                width: 0.0,
+                                color: Color::TRANSPARENT,
+                            },
+                            shadow: Default::default(),
+                            snap: false,
+                        },
+                        Status::Pressed => button::Style {
+                            background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                            text_color: theme.palette().text,
+                            border: Border {
+                                radius: RADIUS_SM.into(),
                                 width: 0.0,
                                 color: Color::TRANSPARENT,
                             },
@@ -977,9 +1144,9 @@ impl App {
                         },
                         _ => button::Style {
                             background: None,
-                            text_color: bg,
-                            border: iced::Border {
-                                radius: 4.0.into(),
+                            text_color: theme.palette().text,
+                            border: Border {
+                                radius: RADIUS_SM.into(),
                                 width: 0.0,
                                 color: Color::TRANSPARENT,
                             },
@@ -999,19 +1166,12 @@ impl App {
             None => ("Nothing playing".to_string(), String::new(), None),
         };
 
-        let play_label = if self.playing { "pause" } else { "play" };
-
         // Shared panel styling for both variants.
         let panel_style = |theme: &Theme| {
-            let bg = theme.extended_palette().background.base.color;
             container::Style {
-                background: Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.85).into()),
+                background: Some(card_bg(theme)),
                 text_color: Some(theme.palette().text),
-                border: iced::Border {
-                    radius: 10.0.into(),
-                    width: 1.0,
-                    color: Color::from_rgb(0.18, 0.24, 0.35),
-                },
+                border: border_subtle(),
                 shadow: Default::default(),
                 snap: false,
             }
@@ -1034,20 +1194,30 @@ impl App {
                     text(now_title).size(13).color(Color::from_rgb(0.80, 0.85, 0.95)),
                     text(now_artist).size(11).color(Color::from_rgb(0.50, 0.57, 0.70)),
                 ]
-                .spacing(1)
+                .spacing(SPACE_1)
                 .width(Length::Fill),
-                button(text("prev")).on_press(Msg::Prev).padding([5, 9]),
-                button(text(play_label)).on_press(Msg::Toggle).padding([5, 12]),
-                button(text("next")).on_press(Msg::Next).padding([5, 9]),
-                button(text("▴"))
+                button(icons::skip_back())
+                    .on_press(Msg::Prev)
+                    .padding([SPACE_1, SPACE_2])
+                    .style(Self::icon_button_style()),
+                button(if self.playing { icons::pause() } else { icons::play() })
+                    .on_press(Msg::Toggle)
+                    .padding([SPACE_1, SPACE_3])
+                    .style(Self::icon_button_style()),
+                button(icons::skip_forward())
+                    .on_press(Msg::Next)
+                    .padding([SPACE_1, SPACE_2])
+                    .style(Self::icon_button_style()),
+                button(icons::chevron_up())
                     .on_press(Msg::ToggleMini)
-                    .padding([5, 9]),
+                    .padding([SPACE_1, SPACE_2])
+                    .style(Self::icon_button_style()),
             ]
-            .spacing(8)
+            .spacing(SPACE_2)
             .align_y(Alignment::Center);
 
             container(inner)
-                .padding([8, 12])
+                .padding([SPACE_2, SPACE_3])
                 .width(Length::Fill)
                 .style(panel_style)
                 .into()
@@ -1078,7 +1248,7 @@ impl App {
                         .on_release(Msg::SeekCommit)
                         .width(Length::Fill),
                 ]
-                .spacing(10)
+                .spacing(SPACE_2)
                 .align_y(Alignment::Center),
                 row![
                     cover,
@@ -1086,38 +1256,127 @@ impl App {
                         text(now_title).size(14).color(Color::from_rgb(0.80, 0.85, 0.95)),
                         text(now_artist).size(12).color(Color::from_rgb(0.50, 0.57, 0.70)),
                     ]
-                    .spacing(2)
+                    .spacing(SPACE_1)
                     .width(Length::FillPortion(3)),
                     row![
-                        button(text("prev")).on_press(Msg::Prev).padding([6, 10]),
-                        button(text(play_label)).on_press(Msg::Toggle).padding([6, 14]),
-                        button(text("stop")).on_press(Msg::Stop).padding([6, 10]),
-                        button(text("next")).on_press(Msg::Next).padding([6, 10]),
-                        button(text("▾"))
+                        button(icons::skip_back())
+                            .on_press(Msg::Prev)
+                            .padding([SPACE_1, SPACE_2])
+                            .style(Self::icon_button_style()),
+                        button(if self.playing { icons::pause() } else { icons::play() })
+                            .on_press(Msg::Toggle)
+                            .padding([SPACE_1, SPACE_3])
+                            .style(Self::icon_button_style()),
+                        button(icons::circle_stop())
+                            .on_press(Msg::Stop)
+                            .padding([SPACE_1, SPACE_2])
+                            .style(Self::icon_button_style()),
+                        button(icons::skip_forward())
+                            .on_press(Msg::Next)
+                            .padding([SPACE_1, SPACE_2])
+                            .style(Self::icon_button_style()),
+                        button(icons::chevron_down())
                             .on_press(Msg::ToggleMini)
-                            .padding([6, 10]),
+                            .padding([SPACE_1, SPACE_2])
+                            .style(Self::icon_button_style()),
                     ]
-                    .spacing(6)
+                    .spacing(SPACE_1)
                     .align_y(Alignment::Center),
                     row![
                         text("vol").size(11).color(Color::from_rgb(0.45, 0.52, 0.65)),
                         slider(0.0..=100.0, self.volume, Msg::Volume).width(100),
                     ]
-                    .spacing(6)
+                    .spacing(SPACE_1)
                     .align_y(Alignment::Center)
                     .width(Length::Fixed(130.0)),
                 ]
-                .spacing(16)
+                .spacing(SPACE_4)
                 .align_y(Alignment::Center),
             ]
-            .spacing(8);
+            .spacing(SPACE_2);
 
             container(inner)
-                .padding(14)
+                .padding(SPACE_4)
                 .width(Length::Fill)
                 .style(panel_style)
                 .into()
         }
+    }
+
+    /// Consistent icon button style for player controls.
+    fn icon_button_style() -> impl Fn(&Theme, button::Status) -> button::Style {
+        |theme: &Theme, status| {
+            button::Style {
+                background: match status {
+                    button::Status::Hovered => Some(hover_bg(theme)),
+                    button::Status::Pressed => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                    button::Status::Active => Some(active_bg()),
+                    _ => None,
+                },
+                text_color: theme.palette().text,
+                border: Border {
+                    radius: RADIUS_FULL.into(),
+                    width: 0.0,
+                    color: Color::TRANSPARENT,
+                },
+                shadow: Default::default(),
+                snap: false,
+            }
+        }
+    }
+
+    /// A pill button for the tab switcher in the main area.
+    fn tab_button<'a>(
+        &'a self,
+        label: &'a str,
+        icon: Option<Element<'a, Msg>>,
+        tab: Tab,
+        active: bool,
+    ) -> Element<'a, Msg> {
+        let content = if let Some(icon) = icon {
+            row![icon, text(label)].spacing(SPACE_1).align_y(Alignment::Center)
+        } else {
+            row![text(label)].align_y(Alignment::Center)
+        };
+        button(content)
+            .padding([SPACE_1, SPACE_4])
+            .on_press(Msg::ShowTab(tab))
+            .style(move |theme: &Theme, status| {
+                let bg = theme.extended_palette().background.base.color;
+                let (background, text_color, border) = match status {
+                    button::Status::Active => (
+                        Some(active_bg()),
+                        Color::from_rgb(0.1, 0.1, 0.1),
+                        border_focus(),
+                    ),
+                    button::Status::Hovered => (
+                        if active { Some(active_bg()) } else { Some(hover_bg(theme)) },
+                        if active { Color::from_rgb(0.1, 0.1, 0.1) } else { theme.palette().text },
+                        border_subtle(),
+                    ),
+                    _ => (
+                        if active {
+                            Some(Color::from_rgb(0.51, 0.67, 1.0).into())
+                        } else {
+                            Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.3).into())
+                        },
+                        if active {
+                            Color::from_rgb(0.1, 0.1, 0.1)
+                        } else {
+                            theme.palette().text
+                        },
+                        border_subtle(),
+                    ),
+                };
+                button::Style {
+                    background,
+                    text_color,
+                    border,
+                    shadow: Default::default(),
+                    snap: false,
+                }
+            })
+            .into()
     }
 
     pub(crate) fn view(&self) -> Element<'_, Msg> {
@@ -1129,25 +1388,41 @@ impl App {
                 text_input("Search songs, artists…", &self.query)
                     .on_input(Msg::QueryChanged)
                     .on_submit(Msg::Search)
-                    .padding([8, 12]),
+                    .padding([SPACE_2, SPACE_3]),
                 button(text(if self.any_searching() { "…" } else { "Search" }))
                     .on_press(Msg::Search)
-                    .padding([8, 16]),
+                    .padding([SPACE_2, SPACE_4])
+                    .style(|theme: &Theme, status| {
+                        button::Style {
+                            background: match status {
+                                button::Status::Hovered => Some(hover_bg(theme)),
+                                button::Status::Pressed => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                                button::Status::Active => Some(active_bg()),
+                                _ => Some(Color::from_rgb(0.51, 0.67, 1.0).into()),
+                            },
+                            text_color: match status {
+                                button::Status::Hovered | button::Status::Pressed => theme.palette().text,
+                                _ => Color::from_rgb(0.1, 0.1, 0.1),
+                            },
+                            border: Border {
+                                radius: RADIUS_MD.into(),
+                                width: 0.0,
+                                color: Color::TRANSPARENT,
+                            },
+                            shadow: Default::default(),
+                            snap: false,
+                        }
+                    }),
             ]
-            .spacing(10)
+            .spacing(SPACE_2)
             .align_y(Alignment::Center),
         )
-        .padding(14)
+        .padding(SPACE_3)
         .style(|theme: &Theme| {
-            let bg = theme.extended_palette().background.base.color;
             container::Style {
-                background: Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.6).into()),
+                background: Some(card_bg(theme)),
                 text_color: Some(theme.palette().text),
-                border: iced::Border {
-                    radius: 8.0.into(),
-                    width: 1.0,
-                    color: Color::from_rgb(0.22, 0.28, 0.42),
-                },
+                border: border_subtle(),
                 shadow: Default::default(),
                 snap: false,
             }
@@ -1166,23 +1441,26 @@ impl App {
 
         let top_bar: Element<'_, Msg> = if is_desktop {
             row![search_container, generating]
-                .spacing(10)
+                .spacing(SPACE_2)
                 .align_y(Alignment::Center)
                 .into()
         } else {
             row![
-                button(text("☰"))
+                button(icons::menu())
                     .on_press(Msg::SidebarToggle)
-                    .padding([8, 14])
-                    .style(|theme: &Theme, _status| {
-                        let bg = theme.extended_palette().background.base.color;
+                    .padding([SPACE_2, SPACE_3])
+                    .style(|theme: &Theme, status| {
                         button::Style {
-                            background: Some(Color::from_rgba(bg.r, bg.g, bg.b, 0.8).into()),
+                            background: match status {
+                                button::Status::Hovered => Some(hover_bg(theme)),
+                                button::Status::Pressed => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                                _ => None,
+                            },
                             text_color: theme.palette().text,
-                            border: iced::Border {
-                                radius: 6.0.into(),
-                                width: 1.0,
-                                color: Color::from_rgb(0.18, 0.24, 0.35),
+                            border: Border {
+                                radius: RADIUS_MD.into(),
+                                width: 0.0,
+                                color: Color::TRANSPARENT,
                             },
                             shadow: Default::default(),
                             snap: false,
@@ -1190,7 +1468,7 @@ impl App {
                     }),
                 search_container.width(Length::Fill),
             ]
-            .spacing(10)
+            .spacing(SPACE_2)
             .align_y(Alignment::Center)
             .into()
         };
@@ -1199,14 +1477,14 @@ impl App {
         let current_id = self.current_track().map(|t| t.id.as_str());
 
         let body: Element<'_, Msg> = match self.tab {
-            Tab::Audio => {
+            Tab::Audio | Tab::Queue => {
                 if self.audio_results.is_empty() {
                     container(text("Search for songs. Audio results come from YouTube Music."))
-                        .padding(20)
+                        .padding(SPACE_6)
                         .into()
                 } else {
                     let list = self.audio_results.iter().enumerate().fold(
-                        column![].spacing(2),
+                        column![].spacing(SPACE_1),
                         |col, (i, t)| {
                             col.push(self.track_row(
                                 t,
@@ -1223,9 +1501,9 @@ impl App {
                                 .color(Color::from_rgb(0.45, 0.52, 0.65))
                                 .width(Length::Fill),
                         ]
-                        .spacing(4)
+                        .spacing(SPACE_1)
                     } else {
-                        column![list].spacing(4)
+                        column![list].spacing(SPACE_1)
                     };
                     scrollable(col)
                         .on_scroll(|vp| Msg::Scrolled(vp))
@@ -1237,11 +1515,11 @@ impl App {
             Tab::Video => {
                 if self.video_results.is_empty() {
                     container(text("Search for videos. Video results come from YouTube."))
-                        .padding(20)
+                        .padding(SPACE_6)
                         .into()
                 } else {
                     let list = self.video_results.iter().enumerate().fold(
-                        column![].spacing(2),
+                        column![].spacing(SPACE_1),
                         |col, (i, t)| {
                             col.push(self.track_row(
                                 t,
@@ -1258,9 +1536,9 @@ impl App {
                                 .color(Color::from_rgb(0.45, 0.52, 0.65))
                                 .width(Length::Fill),
                         ]
-                        .spacing(4)
+                        .spacing(SPACE_1)
                     } else {
-                        column![list].spacing(4)
+                        column![list].spacing(SPACE_1)
                     };
                     scrollable(col)
                         .on_scroll(|vp| Msg::Scrolled(vp))
@@ -1269,36 +1547,85 @@ impl App {
                         .into()
                 }
             }
-            Tab::Queue => {
-                if self.queue.is_empty() {
-                    container(text(
-                        "The queue is empty. Play a song and similar tracks are added automatically.",
-                    ))
-                    .padding(20)
-                    .style(|theme: &Theme| {
-                        let text_color = theme.extended_palette().secondary.base.text;
-                        container::Style {
-                            background: None,
-                            text_color: Some(text_color),
-                            border: iced::Border::default(),
-                            shadow: Default::default(),
-                            snap: false,
-                        }
-                    })
-                    .into()
-                } else {
-                    let list = self.queue.iter().enumerate().fold(
-                        column![].spacing(2),
-                        |col, (i, t)| {
-                            col.push(self.track_row(
-                                t,
-                                self.queue_pos == Some(i),
-                                Msg::PlayQueue(i),
-                            ))
-                        },
-                    );
-                    scrollable(list).height(Length::Fill).width(Length::Fill).into()
-                }
+            Tab::Radio => {
+                container(
+                    column![
+                        icons::radio(),
+                        Space::new().height(SPACE_2),
+                        text("Radio & Discover").size(20).color(Color::from_rgb(0.80, 0.85, 0.95)),
+                        Space::new().height(SPACE_1),
+                        text("Generate endless mixes from any song, artist, or genre.")
+                            .size(13)
+                            .color(Color::from_rgb(0.55, 0.63, 0.78))
+                            .width(Length::Fill),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_x(Alignment::Center),
+                )
+                .padding(SPACE_6)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            Tab::Library => {
+                container(
+                    column![
+                        icons::library(),
+                        Space::new().height(SPACE_2),
+                        text("Your Library").size(20).color(Color::from_rgb(0.80, 0.85, 0.95)),
+                        Space::new().height(SPACE_1),
+                        text("Saved tracks, albums, and artists will appear here.")
+                            .size(13)
+                            .color(Color::from_rgb(0.55, 0.63, 0.78))
+                            .width(Length::Fill),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_x(Alignment::Center),
+                )
+                .padding(SPACE_6)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            Tab::Playlists => {
+                container(
+                    column![
+                        icons::list_music(),
+                        Space::new().height(SPACE_2),
+                        text("Playlists").size(20).color(Color::from_rgb(0.80, 0.85, 0.95)),
+                        Space::new().height(SPACE_1),
+                        text("Create and manage your personal playlists.")
+                            .size(13)
+                            .color(Color::from_rgb(0.55, 0.63, 0.78))
+                            .width(Length::Fill),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_x(Alignment::Center),
+                )
+                .padding(SPACE_6)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            Tab::Settings => {
+                container(
+                    column![
+                        icons::settings(),
+                        Space::new().height(SPACE_2),
+                        text("Settings").size(20).color(Color::from_rgb(0.80, 0.85, 0.95)),
+                        Space::new().height(SPACE_1),
+                        text("Appearance, playback, network, and privacy options.")
+                            .size(13)
+                            .color(Color::from_rgb(0.55, 0.63, 0.78))
+                            .width(Length::Fill),
+                    ]
+                    .spacing(SPACE_1)
+                    .align_x(Alignment::Center),
+                )
+                .padding(SPACE_6)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
             }
         };
 
@@ -1311,9 +1638,22 @@ impl App {
             .color(Color::from_rgb(0.35, 0.42, 0.55));
 
         let sidebar_el = self.sidebar();
-        let main_content = column![top_bar, status_text, body, player]
-            .spacing(12)
-            .padding(16)
+
+        // ── Main tab switcher (all tabs) ──
+        let tab_switcher = row![
+            self.tab_button("Audio", Some(icons::music().into()), Tab::Audio, self.tab == Tab::Audio),
+            self.tab_button("Video", Some(icons::video().into()), Tab::Video, self.tab == Tab::Video),
+            self.tab_button("Radio", Some(icons::radio().into()), Tab::Radio, self.tab == Tab::Radio),
+            self.tab_button("Library", Some(icons::library().into()), Tab::Library, self.tab == Tab::Library),
+            self.tab_button("Playlists", Some(icons::list_music().into()), Tab::Playlists, self.tab == Tab::Playlists),
+            self.tab_button("Settings", Some(icons::settings().into()), Tab::Settings, self.tab == Tab::Settings),
+        ]
+        .spacing(SPACE_1)
+        .width(Length::Fill);
+
+        let main_content = column![top_bar, tab_switcher, status_text, body, player]
+            .spacing(SPACE_3)
+            .padding(SPACE_4)
             .width(Length::Fill)
             .height(Length::Fill);
 

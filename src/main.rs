@@ -1,5 +1,6 @@
 mod app;
 mod model;
+mod mpris;
 mod player;
 mod search;
 mod util;
