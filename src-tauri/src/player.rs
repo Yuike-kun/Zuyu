@@ -2,16 +2,20 @@ use std::f32::consts::FRAC_PI_2;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
 use serde_json::{json, Value};
 
 use crate::model::{Track, PRELOAD_LEAD};
 
+/// Platform-agnostic IPC stream type for mpv communication.
 #[cfg(unix)]
-use std::os::unix::net::UnixStream as IpcStream;
+type IpcStream = std::os::unix::net::UnixStream;
+
 #[cfg(windows)]
-use std::os::windows::net::NamedPipe as IpcStream;
+type IpcStream = std::fs::File;
 
 #[cfg(unix)]
 fn ipc_connect(sock: &Path) -> std::io::Result<IpcStream> {
@@ -20,7 +24,10 @@ fn ipc_connect(sock: &Path) -> std::io::Result<IpcStream> {
 
 #[cfg(windows)]
 fn ipc_connect(sock: &Path) -> std::io::Result<IpcStream> {
-    NamedPipe::connect(sock)
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(sock)
 }
 
 /// One mpv process (and its IPC socket/pipe).
@@ -131,8 +138,11 @@ pub(crate) fn spawn_mpv(
 /// Send one JSON IPC command to mpv and return its `data` field (blocking, up to ~400 ms).
 pub(crate) fn mpv_cmd(sock: &Path, command: Value) -> std::io::Result<Value> {
     let mut stream = ipc_connect(sock)?;
-    stream.set_read_timeout(Some(Duration::from_millis(400)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(400)))?;
+    #[cfg(unix)]
+    {
+        stream.set_read_timeout(Some(Duration::from_millis(400)))?;
+        stream.set_write_timeout(Some(Duration::from_millis(400)))?;
+    }
 
     let req = json!({ "command": command, "request_id": 42 });
     writeln!(stream, "{req}")?;

@@ -64,7 +64,7 @@ const EMPTY = {
 const THEME_KEY = "ytm-theme";
 const NAV_KEY = "ytm-nav-v2";
 const RIGHT_KEY = "ytm-right-min-v2";
-const UI_BUILD = "ui-2026-12-18";
+const UI_BUILD = "ui-2026-12-19";
 const systemMq = window.matchMedia("(prefers-color-scheme: light)");
 
 const state = {

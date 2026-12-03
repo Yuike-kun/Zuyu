@@ -1,0 +1,5 @@
+# Cross-compiling the Windows (GNU) target from Linux with mingw-w64.
+# Only applies when building --target x86_64-pc-windows-gnu.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+ar = "x86_64-w64-mingw32-gcc-ar"
