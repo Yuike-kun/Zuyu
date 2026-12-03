@@ -31,6 +31,20 @@ fn main() {
                 metrics: Mutex::new(MetricsCollector::new()),
             });
 
+            // Download mpv and yt-dlp on first run if missing
+            let _app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                rt.block_on(async {
+                    if let Err(e) = util::ensure_mpv().await {
+                        eprintln!("Failed to download mpv: {e}");
+                    }
+                    if let Err(e) = util::ensure_yt_dlp().await {
+                        eprintln!("Failed to download yt-dlp: {e}");
+                    }
+                });
+            });
+
             spawn_engine_loop(app.handle().clone());
             handle_mpris_loop(app.handle().clone(), mpris_rx);
             Ok(())
@@ -48,6 +62,17 @@ fn main() {
             commands::set_volume,
             commands::set_crossfade,
             commands::system_metrics,
+            commands::list_playlists,
+            commands::create_playlist,
+            commands::list_recently_played,
+            commands::play_recently_played,
+            commands::rename_playlist,
+            commands::delete_playlist,
+            commands::add_to_playlist,
+            commands::remove_from_playlist,
+            commands::play_playlist,
+            commands::set_audio_format,
+            commands::set_audio_bitrate,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

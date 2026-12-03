@@ -9,9 +9,15 @@ Engine: `yt-dlp` (search + Mix/radio queue), `mpv` over JSON IPC (audio-only for
 
 ## Web UI (Tauri) — recommended
 
-A dark, modern music-app interface: now-playing hero in the sidebar, queue beneath it, tabbed content (Audio / Video / Radio / Library / Playlists / Settings), and a full transport bar with seek, volume and crossfade. **Settings** lets you switch themes — *Dark*, *Light*, *Midnight* (AMOLED) and *Nord* — persisted locally.
+A desktop music app with a "studio hardware" direction: graphite surfaces, one warm amber accent, and a humanist sans. The app opens on **Home**, a welcome screen with quick actions. Tabs sit on the left by default and can be moved to a top bar from Settings (or the button at the bottom of the nav). The right panel holds now-playing, transport, volume, crossfade and the queue, and can be minimized to a slim rail. Themes: *System* (follows the OS), *Graphite*, *Paper*, *Midnight*, saved locally.
 
 There's also a **Debug** tab (`Ctrl+Shift+D`) with live resource usage: CPU (this app + system), RAM (this app + system), and GPU (busy % + VRAM) read from `/proc`, `nvidia-smi`, or the DRM sysfs (`amdgpu`/`i915`).
+
+**Playlists:** create playlists, add tracks from search results, and play tracks from any playlist. Playlists persist in your session.
+
+**Search history:** recent searches are saved locally and shown as chips on the Home tab.
+
+**Patch Notes** is a changelog tab. It currently reads the bundled `frontend/changelog-data.js`. To switch to live updates later, set `CHANGELOG_URL` in `app.js` to a hosted JSON file with the same shape; the bundled file stays as the offline fallback.
 
 ### Linux prerequisites (Debian/Ubuntu)
 
@@ -21,6 +27,10 @@ sudo apt install -y build-essential curl wget file pkg-config libssl-dev \
 ```
 
 (Arch: `sudo pacman -S --needed base-devel webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg`.)
+
+### Windows prerequisites
+
+- **mpv** and **yt-dlp** are downloaded automatically on first run if not found on `PATH`. No manual installation required.
 
 ### Run
 
@@ -33,10 +43,20 @@ The frontend is embedded from `../frontend` at compile time, so no Node/npm or d
 
 ### Bundle
 
+Linux (AppImage, .deb):
+
 ```bash
 cargo install tauri-cli --version "^2"
 cd src-tauri
-cargo tauri build          # produces AppImage, .deb, .rpm
+cargo tauri build          # produces AppImage, .deb
+```
+
+Windows (MSI, NSIS):
+
+```bash
+cargo install tauri-cli --version "^2"
+cd src-tauri
+cargo tauri build          # produces .msi and .exe installer
 ```
 
 ### Layout
@@ -44,8 +64,14 @@ cargo tauri build          # produces AppImage, .deb, .rpm
 ```
 frontend/
   index.html   markup
-  styles.css   theme + layout (dark, accent gradient, responsive)
   app.js       rendering + Tauri IPC (invoke/listen)
+  changelog-data.js  bundled Patch Notes data (offline fallback)
+  css/
+    tokens.css      colour/spacing tokens + themes (graphite/paper/midnight)
+    base.css        reset + document defaults
+    controls.css    buttons, ranges, scrollbars, spinner/load bar, focus rings
+    components.css  brand, tabs, lists, panels, settings, debug, modal
+    layout.css      app grid, nav, main/right placement, responsive
 src-tauri/
   src/main.rs      Tauri setup, managed state, engine/MPRIS threads
   src/commands.rs  #[tauri::command] endpoints (search, play, seek, …)
@@ -57,6 +83,8 @@ src-tauri/
   tauri.conf.json  window, bundle, frontendDist
   capabilities/    permissions (core:default)
 ```
+
+The CSS files are plain CSS, loaded by `index.html` in that order. No build step.
 
 ## Original iced UI (v0.3)
 

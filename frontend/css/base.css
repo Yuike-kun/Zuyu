@@ -1,0 +1,55 @@
+/* Reset and document defaults. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: linear-gradient(180deg, var(--bg-2), var(--bg));
+  color: var(--text);
+  font-family: "Cantarell", "Segoe UI", "Noto Sans", "Helvetica Neue", sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+p,
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+}
+
+input {
+  user-select: text;
+  font: inherit;
+}
+
+button {
+  font: inherit;
+}
+
+svg {
+  display: block;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+/* Covers with no source should not show a broken image box. */
+img[src=""],
+img:not([src]) {
+  visibility: hidden;
+}

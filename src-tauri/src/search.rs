@@ -1,4 +1,6 @@
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +8,9 @@ use serde_json::Value;
 
 use crate::model::{Track, PAGE_SIZE, SEARCH_CACHE_TTL_SECS};
 use crate::util::cache_dir;
+
+/// Bump when the parsing/metadata changes so old cached pages are ignored.
+const CACHE_VERSION: &str = "v2";
 
 // ───────────────────────── search cache ─────────────────────────
 
@@ -31,7 +36,10 @@ fn query_hash(q: &str) -> u64 {
 
 fn cache_path(source: &str, query: &str, page: usize) -> Option<PathBuf> {
     let dir = cache_dir()?.join("search");
-    Some(dir.join(format!("{source}-{:016x}-{page}.json", query_hash(query))))
+    Some(dir.join(format!(
+        "{source}-{CACHE_VERSION}-{:016x}-{page}.json",
+        query_hash(query)
+    )))
 }
 
 fn load_cached(source: &str, query: &str, page: usize) -> Option<Vec<Track>> {
@@ -65,7 +73,8 @@ fn store_cached(source: &str, query: &str, page: usize, tracks: &[Track]) {
 
 /// Run yt-dlp in flat-playlist mode and return its JSON.
 async fn ytdlp_json_flat(target: String, end: u32, timeout_secs: u64) -> Result<Value, String> {
-    let mut cmd = tokio::process::Command::new("yt-dlp");
+    let ytdlp_path = crate::util::find_yt_dlp().map_err(|e| format!("{e}"))?;
+    let mut cmd = tokio::process::Command::new(ytdlp_path);
     cmd.args(["--flat-playlist", "-J", "--no-warnings", "--socket-timeout", "10", "--force-ipv4"])
         .args(["--playlist-end", &end.to_string()])
         .arg(target)
@@ -74,7 +83,7 @@ async fn ytdlp_json_flat(target: String, end: u32, timeout_secs: u64) -> Result<
     let out = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
         .await
         .map_err(|_| format!("timed out after {timeout_secs}s"))?
-        .map_err(|e| format!("could not run yt-dlp: {e} (is it installed?)"))?;
+        .map_err(|e| format!("could not run yt-dlp: {e}"))?;
 
     if !out.status.success() {
         return Err(format!(
@@ -88,6 +97,24 @@ async fn ytdlp_json_flat(target: String, end: u32, timeout_secs: u64) -> Result<
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
 
+fn str_field(v: &Value) -> Option<&str> {
+    v.as_str()
+        .or_else(|| v.get("name").and_then(|n| n.as_str()))
+}
+
+/// Best-effort artist from the many shapes yt-dlp returns across extractors.
+fn artist_of(e: &Value) -> Option<String> {
+    for key in ["channel", "uploader", "artist", "creator", "album_artist"] {
+        if let Some(raw) = str_field(&e[key]) {
+            let cleaned = raw.trim().trim_end_matches(" - Topic").trim();
+            if !cleaned.is_empty() && !cleaned.eq_ignore_ascii_case("unknown") {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn parse_tracks(json: &Value) -> Vec<Track> {
     json["entries"]
         .as_array()
@@ -95,19 +122,10 @@ pub(crate) fn parse_tracks(json: &Value) -> Vec<Track> {
             entries
                 .iter()
                 .filter_map(|e| {
-                    let channel = e["channel"]
-                        .as_str()
-                        .or_else(|| e["uploader"].as_str())
-                        .unwrap_or("");
-                    let artist = if channel.is_empty() {
-                        e["artist"].as_str().unwrap_or("Unknown").to_string()
-                    } else {
-                        channel.trim_end_matches(" - Topic").to_string()
-                    };
                     Some(Track {
                         id: e["id"].as_str()?.to_string(),
                         title: e["title"].as_str()?.to_string(),
-                        artist,
+                        artist: artist_of(e).unwrap_or_default(),
                         duration: e["duration"].as_f64(),
                         is_video: false,
                     })
@@ -115,6 +133,79 @@ pub(crate) fn parse_tracks(json: &Value) -> Vec<Track> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn http() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                // Bind to IPv4 only (broken IPv6 routes to YouTube are common).
+                .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+/// Ask YouTube's oEmbed endpoint for the channel name when the flat search
+/// JSON omitted it (this is why some results showed "Unknown").
+async fn oembed_artist(id: &str) -> Option<String> {
+    let client = http()?;
+    let url = format!(
+        "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={id}&format=json"
+    );
+    let v: Value = client
+        .get(url)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let name = v
+        .get("author_name")?
+        .as_str()?
+        .trim()
+        .trim_end_matches(" - Topic")
+        .trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Fill in artists the flat search JSON omitted. Never blocks a search for
+/// long: the whole pass is capped, and anything unresolved becomes "Unknown".
+async fn enrich_artists(tracks: &mut [Track]) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), fill_artists(tracks)).await;
+    for t in tracks.iter_mut() {
+        if t.artist.trim().is_empty() {
+            t.artist = "Unknown".to_string();
+        }
+    }
+}
+
+async fn fill_artists(tracks: &mut [Track]) {
+    use tokio::task::JoinSet;
+    let mut set: JoinSet<(usize, Option<String>)> = JoinSet::new();
+    for (i, t) in tracks.iter().enumerate() {
+        if t.artist.trim().is_empty() {
+            let id = t.id.clone();
+            set.spawn(async move { (i, oembed_artist(&id).await) });
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok((i, Some(name))) = joined {
+            if let Some(t) = tracks.get_mut(i) {
+                t.artist = name;
+            }
+        }
+    }
 }
 
 /// Percent-encode a query string for a URL (space → `+`).
@@ -132,26 +223,39 @@ pub(crate) fn urlencode(s: &str) -> String {
     out
 }
 
+/// Slice one page out of a flat-playlist JSON result.
+fn page_of(json: &Value, page: usize) -> Vec<Track> {
+    parse_tracks(json)
+        .into_iter()
+        .skip(page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .collect()
+}
+
 /// Search **YouTube Music** for a page of songs. `page` is 0-based.
+/// Falls back to a regular YouTube search if the Music endpoint fails or
+/// returns nothing, so a search never silently comes up empty.
 pub(crate) async fn search_audio(query: String, page: usize) -> Result<Vec<Track>, String> {
     if let Some(cached) = load_cached("audio", &query, page) {
         return Ok(cached);
     }
     let end = (page + 1) * PAGE_SIZE;
-    let url = format!(
+    let music_url = format!(
         "https://music.youtube.com/search?q={}#songs",
         urlencode(query.trim())
     );
-    let json = ytdlp_json_flat(url, end as u32, 30).await?;
-    let page_tracks: Vec<Track> = parse_tracks(&json)
-        .into_iter()
-        .skip(page * PAGE_SIZE)
-        .take(PAGE_SIZE)
-        .map(|mut t| {
-            t.is_video = false;
-            t
-        })
-        .collect();
+    let mut page_tracks = match ytdlp_json_flat(music_url, end as u32, 30).await {
+        Ok(json) => page_of(&json, page),
+        Err(_) => Vec::new(),
+    };
+    if page_tracks.is_empty() {
+        let json = ytdlp_json_flat(format!("ytsearch{end}:{}", query.trim()), end as u32, 30).await?;
+        page_tracks = page_of(&json, page);
+    }
+    for t in page_tracks.iter_mut() {
+        t.is_video = false;
+    }
+    enrich_artists(&mut page_tracks).await;
     store_cached("audio", &query, page, &page_tracks);
     Ok(page_tracks)
 }
@@ -163,7 +267,7 @@ pub(crate) async fn search_video(query: String, page: usize) -> Result<Vec<Track
     }
     let end = (page + 1) * PAGE_SIZE;
     let json = ytdlp_json_flat(format!("ytsearch{end}:{}", query.trim()), end as u32, 30).await?;
-    let page_tracks: Vec<Track> = parse_tracks(&json)
+    let mut page_tracks: Vec<Track> = parse_tracks(&json)
         .into_iter()
         .skip(page * PAGE_SIZE)
         .take(PAGE_SIZE)
@@ -172,6 +276,7 @@ pub(crate) async fn search_video(query: String, page: usize) -> Result<Vec<Track
             t
         })
         .collect();
+    enrich_artists(&mut page_tracks).await;
     store_cached("video", &query, page, &page_tracks);
     Ok(page_tracks)
 }
@@ -180,7 +285,7 @@ pub(crate) async fn search_video(query: String, page: usize) -> Result<Vec<Track
 pub(crate) async fn radio(seed_id: String, seed_is_video: bool) -> Result<Vec<Track>, String> {
     let url = format!("https://www.youtube.com/watch?v={seed_id}&list=RD{seed_id}");
     let json = ytdlp_json_flat(url, 30, 45).await?;
-    let tracks: Vec<Track> = parse_tracks(&json)
+    let mut tracks: Vec<Track> = parse_tracks(&json)
         .into_iter()
         .filter(|t| t.id != seed_id)
         .map(|mut t| {
@@ -188,6 +293,7 @@ pub(crate) async fn radio(seed_id: String, seed_is_video: bool) -> Result<Vec<Tr
             t
         })
         .collect();
+    enrich_artists(&mut tracks).await;
     if tracks.is_empty() {
         Err("no related tracks found".into())
     } else {

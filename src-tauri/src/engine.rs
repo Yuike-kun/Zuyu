@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::model::{Session, Track, DEFAULT_CROSSFADE};
+use crate::model::{Playlist, Session, Track, DEFAULT_CROSSFADE};
 use crate::mpris::{MediaCmd, MprisCommand};
 use crate::player::{
     crossfade_action, fade_gains, mpv_async, mpv_cmd, spawn_mpv, CfAction, Fade, Player, Preload,
@@ -27,6 +27,10 @@ pub struct Snapshot {
     pub video_results: Vec<Track>,
     pub queue: Vec<Track>,
     pub queue_pos: Option<usize>,
+    pub playlists: Vec<Playlist>,
+    pub recently_played: Vec<Track>,
+    pub audio_format: String,
+    pub audio_bitrate: String,
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
@@ -42,6 +46,10 @@ pub struct Inner {
     pub video_results: Vec<Track>,
     pub queue: Vec<Track>,
     pub queue_pos: Option<usize>,
+    pub playlists: Vec<Playlist>,
+    pub recently_played: Vec<Track>,
+    pub audio_format: String,
+    pub audio_bitrate: String,
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
@@ -67,6 +75,10 @@ impl Inner {
             video_results: Vec::new(),
             queue: Vec::new(),
             queue_pos: None,
+            playlists: Vec::new(),
+            recently_played: Vec::new(),
+            audio_format: "mp3".to_string(),
+            audio_bitrate: "192k".to_string(),
             playing: false,
             position: 0.0,
             duration: 0.0,
@@ -95,6 +107,18 @@ impl Inner {
         self.video_results = s.video_results;
         self.queue = s.queue;
         self.queue_pos = s.queue_pos.filter(|i| *i < self.queue.len());
+        self.playlists = s.playlists;
+        self.recently_played = s.recently_played;
+        self.audio_format = if s.audio_format.is_empty() {
+            "mp3".to_string()
+        } else {
+            s.audio_format
+        };
+        self.audio_bitrate = if s.audio_bitrate.is_empty() {
+            "192k".to_string()
+        } else {
+            s.audio_bitrate
+        };
         self.position = s.position;
         self.volume = s.volume.unwrap_or(self.volume);
         self.crossfade = s.crossfade.unwrap_or(self.crossfade);
@@ -114,6 +138,10 @@ impl Inner {
             video_results: self.video_results.clone(),
             queue: self.queue.clone(),
             queue_pos: self.queue_pos,
+            playlists: self.playlists.clone(),
+            recently_played: self.recently_played.clone(),
+            audio_format: self.audio_format.clone(),
+            audio_bitrate: self.audio_bitrate.clone(),
             playing: self.playing,
             position: self.position,
             duration: self.duration,
@@ -130,11 +158,22 @@ impl Inner {
 
     fn new_sock(&mut self) -> PathBuf {
         self.sock_n += 1;
-        std::env::temp_dir().join(format!(
-            "ytm-iced-{}-{}.sock",
-            std::process::id(),
-            self.sock_n
-        ))
+        #[cfg(windows)]
+        {
+            return PathBuf::from(format!(
+                "\\\\.\\pipe\\ytm-iced-{}-{}",
+                std::process::id(),
+                self.sock_n
+            ));
+        }
+        #[cfg(unix)]
+        {
+            std::env::temp_dir().join(format!(
+                "ytm-iced-{}-{}.sock",
+                std::process::id(),
+                self.sock_n
+            ))
+        }
     }
 
     fn kill_all(&mut self) {
@@ -159,6 +198,10 @@ impl Inner {
             position: self.position,
             volume: Some(self.volume),
             crossfade: Some(self.crossfade),
+            playlists: self.playlists.clone(),
+            recently_played: self.recently_played.clone(),
+            audio_format: self.audio_format.clone(),
+            audio_bitrate: self.audio_bitrate.clone(),
         };
         util::save_session(&session);
     }
@@ -196,6 +239,7 @@ impl Inner {
                 self.position = start;
                 self.duration = track.duration.unwrap_or(0.0);
                 self.status = format!("Playing: {}", track.title);
+                self.add_to_recently_played(track.clone());
             }
             Err(e) => {
                 self.status = format!("Could not start mpv: {e} (is mpv installed?)");
@@ -281,6 +325,120 @@ impl Inner {
                 pre.player.kill();
             }
         }
+    }
+
+    pub fn list_playlists(&self) -> Vec<Playlist> {
+        self.playlists.clone()
+    }
+
+    pub fn list_recently_played(&self) -> Vec<Track> {
+        self.recently_played.clone()
+    }
+
+    fn add_to_recently_played(&mut self, track: Track) {
+        // Remove if already present (move to front)
+        self.recently_played.retain(|t| t.id != track.id);
+        self.recently_played.insert(0, track);
+        // Keep last 20
+        if self.recently_played.len() > 20 {
+            self.recently_played.truncate(20);
+        }
+    }
+
+    pub fn create_playlist(&mut self, name: String) -> usize {
+        let id = format!("pl-{}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0));
+        let idx = self.playlists.len();
+        self.playlists.push(Playlist { id, name, tracks: Vec::new() });
+        idx
+    }
+
+    pub fn rename_playlist(&mut self, playlist_idx: usize, name: String) -> bool {
+        if let Some(p) = self.playlists.get_mut(playlist_idx) {
+            p.name = name;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_playlist(&mut self, playlist_idx: usize) -> bool {
+        if playlist_idx < self.playlists.len() {
+            self.playlists.remove(playlist_idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn add_to_playlist(&mut self, playlist_idx: usize, source: &str, track_idx: usize) -> bool {
+        let track = match source {
+            "video" => self.video_results.get(track_idx).cloned(),
+            _ => self.audio_results.get(track_idx).cloned(),
+        };
+        let Some(track) = track else {
+            return false;
+        };
+        if let Some(pl) = self.playlists.get_mut(playlist_idx) {
+            if !pl.tracks.iter().any(|t| t.id == track.id) {
+                pl.tracks.push(track);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_from_playlist(&mut self, playlist_idx: usize, track_idx: usize) -> bool {
+        if let Some(pl) = self.playlists.get_mut(playlist_idx) {
+            if track_idx < pl.tracks.len() {
+                pl.tracks.remove(track_idx);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn play_playlist_track(&mut self, playlist_idx: usize, track_idx: usize) -> bool {
+        let Some(track) = self.playlists.get(playlist_idx).and_then(|p| p.tracks.get(track_idx)).cloned() else {
+            return false;
+        };
+        self.kill_all();
+        self.preload_failed = None;
+        let sock = self.new_sock();
+        match spawn_mpv(&sock, &track, self.volume, 0.0, false) {
+            Ok(child) => {
+                // Build a temporary queue of just this playlist's tracks from this point
+                let pl_tracks: Vec<Track> = self.playlists.get(playlist_idx)
+                    .map(|p| p.tracks.clone())
+                    .unwrap_or_default();
+                let start_idx = pl_tracks.iter().position(|t| t.id == track.id).unwrap_or(0);
+                // Replace queue with playlist tracks starting at selected track
+                let mut new_queue: Vec<Track> = pl_tracks[start_idx..].to_vec();
+                new_queue.extend(self.queue.clone());
+                self.queue = new_queue;
+                self.queue_pos = Some(0);
+                self.current = Some(Player { child, sock });
+                self.playing = true;
+                self.position = 0.0;
+                self.duration = track.duration.unwrap_or(0.0);
+                self.status = format!("Playing: {}", track.title);
+            }
+            Err(e) => {
+                self.status = format!("Could not start mpv: {e} (is mpv installed?)");
+                return false;
+            }
+        }
+        self.update_mpris();
+        self.save_session();
+        true
     }
 
     fn poll_progress(&mut self) {
@@ -370,6 +528,7 @@ impl Inner {
         self.position = 0.0;
         self.duration = track.duration.unwrap_or(0.0);
         self.status = format!("Playing: {}", track.title);
+        self.add_to_recently_played(track.clone());
         self.update_mpris();
         self.fade = Some(Fade {
             started: Instant::now(),

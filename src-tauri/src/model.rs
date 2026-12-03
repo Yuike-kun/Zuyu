@@ -19,6 +19,13 @@ pub struct Track {
     pub is_video: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
 /// Everything needed to pick up where the user left off.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,4 +38,8 @@ pub struct Session {
     pub position: f64,
     pub volume: Option<f32>,
     pub crossfade: Option<f32>,
+    pub playlists: Vec<Playlist>,
+    pub recently_played: Vec<Track>,
+    pub audio_format: String,
+    pub audio_bitrate: String,
 }

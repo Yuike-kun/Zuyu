@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::engine::{kick_radio, AppState, Snapshot};
-use crate::model::Track;
+use crate::model::{Playlist, Track};
 
 fn emit(app: &AppHandle, snap: &Snapshot) {
     let _ = app.emit("state", snap.clone());
@@ -174,4 +174,124 @@ pub fn set_crossfade(state: State<'_, AppState>, value: f32) -> Snapshot {
 #[tauri::command]
 pub fn system_metrics(state: State<'_, AppState>) -> crate::metrics::Metrics {
     state.metrics.lock().unwrap().collect()
+}
+
+#[tauri::command]
+pub fn set_audio_format(state: State<'_, AppState>, value: String) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    inner.audio_format = value;
+    inner.snapshot()
+}
+
+#[tauri::command]
+pub fn set_audio_bitrate(state: State<'_, AppState>, value: String) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    inner.audio_bitrate = value;
+    inner.snapshot()
+}
+
+#[tauri::command]
+pub fn list_playlists(state: State<'_, AppState>) -> Vec<Playlist> {
+    state.inner.lock().unwrap().list_playlists()
+}
+
+#[tauri::command]
+pub fn list_recently_played(state: State<'_, AppState>) -> Vec<Track> {
+    state.inner.lock().unwrap().list_recently_played()
+}
+
+#[tauri::command]
+pub fn create_playlist(state: State<'_, AppState>, app: AppHandle, name: String) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let _ = inner.create_playlist(name);
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn rename_playlist(state: State<'_, AppState>, app: AppHandle, playlist_idx: usize, name: String) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let ok = inner.rename_playlist(playlist_idx, name);
+    let _ = ok;
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn delete_playlist(state: State<'_, AppState>, app: AppHandle, playlist_idx: usize) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let ok = inner.delete_playlist(playlist_idx);
+    let _ = ok;
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn add_to_playlist(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    playlist_idx: usize,
+    source: String,
+    track_index: usize,
+) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let ok = inner.add_to_playlist(playlist_idx, &source, track_index);
+    let _ = ok;
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn remove_from_playlist(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    playlist_idx: usize,
+    track_index: usize,
+) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let ok = inner.remove_from_playlist(playlist_idx, track_index);
+    let _ = ok;
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn play_playlist(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    playlist_idx: usize,
+    track_index: usize,
+) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let ok = inner.play_playlist_track(playlist_idx, track_index);
+    let _ = ok;
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
+}
+
+#[tauri::command]
+pub fn play_recently_played(state: State<'_, AppState>, app: AppHandle, idx: usize) -> Snapshot {
+    let mut inner = state.inner.lock().unwrap();
+    let Some(track) = inner.recently_played.get(idx).cloned() else {
+        return inner.snapshot();
+    };
+    inner.queue.insert(0, track.clone());
+    inner.queue_pos = Some(0);
+    inner.start_playback(0, 0.0);
+    let snap = inner.snapshot();
+    drop(inner);
+    let _ = app.emit("state", snap.clone());
+    snap
 }

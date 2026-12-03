@@ -1,6 +1,5 @@
 use std::f32::consts::FRAC_PI_2;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -9,7 +8,22 @@ use serde_json::{json, Value};
 
 use crate::model::{Track, PRELOAD_LEAD};
 
-/// One mpv process (and its IPC socket).
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as IpcStream;
+#[cfg(windows)]
+use std::os::windows::net::NamedPipe as IpcStream;
+
+#[cfg(unix)]
+fn ipc_connect(sock: &Path) -> std::io::Result<IpcStream> {
+    IpcStream::connect(sock)
+}
+
+#[cfg(windows)]
+fn ipc_connect(sock: &Path) -> std::io::Result<IpcStream> {
+    NamedPipe::connect(sock)
+}
+
+/// One mpv process (and its IPC socket/pipe).
 pub(crate) struct Player {
     pub(crate) child: Child,
     pub(crate) sock: PathBuf,
@@ -19,6 +33,7 @@ impl Player {
     pub(crate) fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.sock);
     }
 }
@@ -76,6 +91,7 @@ pub(crate) fn spawn_mpv(
     start: f64,
     paused: bool,
 ) -> std::io::Result<Child> {
+    #[cfg(unix)]
     let _ = std::fs::remove_file(sock);
     let mut args: Vec<String> = vec![
         "--no-terminal".into(),
@@ -87,11 +103,14 @@ pub(crate) fn spawn_mpv(
         // Video: let mpv create its own window for video output.
         args.push("--ytdl-format=best".into());
     } else {
-        // Audio: no video, force pulse (pipewire default hangs on this system).
+        // Audio: no video.
         args.push("--no-video".into());
         args.push("--ytdl-format=bestaudio/best".into());
-        args.push("--ao=pulse".into());
     }
+    #[cfg(target_os = "windows")]
+    args.push("--ao=wasapi".into());
+    #[cfg(not(target_os = "windows"))]
+    args.push("--ao=pulse".into());
     if paused {
         args.push("--pause=yes".into());
     }
@@ -100,7 +119,8 @@ pub(crate) fn spawn_mpv(
     }
     args.push(format!("https://www.youtube.com/watch?v={}", track.id));
 
-    Command::new("mpv")
+    let mpv_path = crate::util::find_mpv()?;
+    Command::new(mpv_path)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -110,7 +130,7 @@ pub(crate) fn spawn_mpv(
 
 /// Send one JSON IPC command to mpv and return its `data` field (blocking, up to ~400 ms).
 pub(crate) fn mpv_cmd(sock: &Path, command: Value) -> std::io::Result<Value> {
-    let mut stream = UnixStream::connect(sock)?;
+    let mut stream = ipc_connect(sock)?;
     stream.set_read_timeout(Some(Duration::from_millis(400)))?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
 

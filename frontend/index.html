@@ -3,88 +3,154 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="dark light" />
   <title>YT Music</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/controls.css" />
+  <link rel="stylesheet" href="css/components.css" />
+  <link rel="stylesheet" href="css/layout.css" />
 </head>
 <body>
   <div id="app">
-    <aside id="sidebar">
+    <!-- left navigation (movable to top bar) -->
+    <aside id="nav">
       <div class="brand">
-        <span class="brand-dot"></span>
-        <span>ytm<em>·iced</em></span>
+        <span class="brand-name">ytm<span class="brand-sub">iced</span></span>
       </div>
-
-      <div id="nowPlaying" class="now-playing">
-        <div class="np-cover-wrap">
-          <img id="npCover" class="np-cover" alt="" />
-          <div class="np-glow"></div>
-        </div>
-        <div class="np-meta">
-          <div id="npTitle" class="np-title">Nothing playing</div>
-          <div id="npArtist" class="np-artist"></div>
-        </div>
-      </div>
-
-      <div class="queue-head">
-        <span>Queue</span>
-        <span id="queueCount" class="count-pill">0</span>
-      </div>
-      <div id="queue" class="queue"></div>
-
-      <div class="sidebar-foot">
-        <div class="xfade-row">
-          <span>Crossfade</span>
-          <span id="xfadeVal" class="muted">5s</span>
-        </div>
-        <input id="crossfade" class="range" type="range" min="0" max="12" step="1" value="5" />
-        <div class="version">v0.4.0 · tauri</div>
+      <nav id="tabs" class="tabs"></nav>
+      <div class="nav-foot">
+        <button id="layoutBtn" class="nav-util" type="button">
+          <span id="layoutIcon"></span>
+          <span>Move tabs</span>
+        </button>
       </div>
     </aside>
 
+    <!-- main content -->
     <main id="main">
       <header class="topbar">
-        <button id="menuBtn" class="icon-btn only-mobile" title="Toggle sidebar"></button>
         <div class="searchbox">
-          <span class="search-ico"></span>
-          <input id="search" type="text" placeholder="Search songs, artists…" autocomplete="off" spellcheck="false" />
+          <span class="search-ico" aria-hidden="true"></span>
+          <input id="search" type="text" placeholder="Search songs, artists" autocomplete="off" spellcheck="false" />
+          <button id="searchBtn" class="search-btn" type="button">Search</button>
+          <div id="searchHistoryDropdown" class="search-history-dropdown" aria-hidden="true"></div>
         </div>
-        <nav id="tabs" class="tabs"></nav>
+        <button id="rightBtn" class="icon-btn only-mobile" type="button" title="Now playing"></button>
       </header>
-
+      <div id="loadbar" class="loadbar" aria-hidden="true"></div>
       <section id="content" class="content"></section>
       <div id="status" class="status"></div>
     </main>
 
-    <footer id="player" class="player">
-      <div class="np-mini">
-        <img id="pCover" class="cover" alt="" />
-        <div class="np-text">
-          <div id="pTitle" class="p-title">Nothing playing</div>
-          <div id="pArtist" class="p-artist"></div>
+    <!-- right panel: now playing + queue, minimizable -->
+    <aside id="right" class="right">
+      <div class="rp-rail">
+        <button id="railExpand" class="icon-btn" type="button" title="Expand panel"></button>
+        <img id="railCover" class="rail-cover" alt="" />
+        <button id="railPlay" class="icon-btn" type="button" title="Play / pause"></button>
+      </div>
+
+      <div class="rp-body">
+        <div class="rp-head">
+          <span class="micro">Now playing</span>
+          <div class="rp-actions">
+            <button id="rightBtnMobile" class="icon-btn only-mobile" type="button" title="Close"></button>
+            <button id="minRight" class="icon-btn" type="button" title="Minimize panel"></button>
+          </div>
         </div>
-      </div>
 
-      <div class="transport">
-        <button id="prevBtn" class="icon-btn" title="Previous"></button>
-        <button id="playBtn" class="play-btn" title="Play/Pause"></button>
-        <button id="nextBtn" class="icon-btn" title="Next"></button>
-        <button id="stopBtn" class="icon-btn small" title="Stop"></button>
-      </div>
+        <div class="np-hero">
+          <img id="npCover" class="np-cover" alt="" />
+          <div class="np-meta">
+            <div id="npTitle" class="np-title">Nothing playing</div>
+            <div id="npArtist" class="np-artist"></div>
+            <div id="npBadges" class="np-badges"></div>
+          </div>
+        </div>
 
-      <div class="seek-row">
-        <span id="curTime" class="time">0:00</span>
-        <input id="seek" class="range seek" type="range" min="0" max="1" step="0.1" value="0" />
-        <span id="durTime" class="time">0:00</span>
-      </div>
+        <div class="seek-row">
+          <span id="curTime" class="time">0:00</span>
+          <input id="seek" class="range seek" type="range" min="0" max="1" step="0.1" value="0" />
+          <span id="durTime" class="time">0:00</span>
+        </div>
 
-      <div class="vol-row">
-        <span id="volIco" class="vol-ico"></span>
-        <input id="volume" class="range vol" type="range" min="0" max="100" step="1" value="70" />
+        <div class="transport">
+          <button id="prevBtn" class="icon-btn" type="button" title="Previous"></button>
+          <button id="playBtn" class="play-btn" type="button" title="Play / pause"></button>
+          <button id="nextBtn" class="icon-btn" type="button" title="Next"></button>
+          <button id="stopBtn" class="icon-btn small" type="button" title="Stop"></button>
+        </div>
+
+        <div class="knob-row">
+          <span class="micro">Volume</span>
+          <div class="knob">
+            <span id="volIco" class="vol-ico" aria-hidden="true"></span>
+            <input id="volume" class="range vol" type="range" min="0" max="100" step="1" value="70" />
+          </div>
+        </div>
+
+        <div class="knob-row">
+          <span class="micro">Crossfade</span>
+          <div class="knob">
+            <span id="xfadeVal" class="micro-value">5s</span>
+            <input id="crossfade" class="range crossfade" type="range" min="0" max="12" step="1" value="5" />
+          </div>
+        </div>
+
+        <div class="queue-head">
+          <span class="micro">Queue</span>
+          <span id="queueCount" class="count-pill">0</span>
+        </div>
+        <div id="queue" class="queue"></div>
       </div>
-    </footer>
+    </aside>
   </div>
 
+  <div id="intro" class="modal-backdrop" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="A note from the dev">
+      <div class="modal-body">
+        <p>Hello there, this is Yui the &quot;Dev&quot; of this Application. I'm just wanna clarify that the app is currently on Vibecoded stage, so if you dont like AI Slop you can immediatly delete this app.</p>
+        <p>But do not let this turn your hope down, because i'll be remaking the current app with better code with my own code. And probably still using AI for efficiency, so instead of vibecoded it will ai assisted (35% AI 65% Me)</p>
+        <p>Do not worry, UI and Idea still me &gt;:3</p>
+      </div>
+      <div class="modal-actions">
+        <button id="introClose" class="btn-accent" type="button">Got it</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="intro" class="modal-backdrop" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="A note from the dev">
+      <div class="modal-body">
+        <p>Hello there, this is Yui the &quot;Dev&quot; of this Application. I'm just wanna clarify that the app is currently on Vibecoded stage, so if you dont like AI Slop you can immediatly delete this app.</p>
+        <p>But do not this turn your hope down, because i'll be remaking the current app with better code with my own code (and probably still using AI for efficiency, so instead of vibecoded it will ai assisted (35% AI 65% Me)</p>
+        <p>Do not worry, UI and Idea still me &gt;:3</p>
+      </div>
+      <div class="modal-actions">
+        <button id="introClose" class="btn-accent" type="button">Got it</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="addToPlModal" class="modal-backdrop" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Add to playlist">
+      <div class="modal-body">
+        <h2>Add to playlist</h2>
+        <div class="pl-modal-list" id="plModalList"></div>
+        <div class="pl-modal-new" style="margin-top:12px;padding-top:8px;border-top:1px solid var(--line);">
+          <div class="settings-sub">New playlist</div>
+          <input id="plModalNewName" type="text" placeholder="Playlist name" style="width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--text);">
+          <div style="margin-top:8px;display:flex;gap:8px;">
+            <button id="plModalCancel" class="btn-icon" type="button">${svg("x")}</button>
+            <button id="plModalAdd" class="btn-accent" type="button">Create</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="changelog-data.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
