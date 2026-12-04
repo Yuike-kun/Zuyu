@@ -1,154 +1,233 @@
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::path::PathBuf;
-use std::time::Duration;
-
 use crate::model::Track;
+use crate::player::{Fade, Player, Preload, mpv_async, mpv_cmd, spawn_mpv};
+use std::path::PathBuf;
+
+use serde_json::json;
 
 /// Abstraction over audio playback backends.
-/// Desktop: spawns an external mpv process via IPC socket.
-/// Android: embeds libmpv library directly.
-pub trait PlayerBackend: Send + Sync {
-    /// Start playback of a track at a given position (seconds).
+pub(crate) trait PlayerBackend: Send + Sync {
     fn start_playback(&mut self, track: &Track, start: f64, volume: f32) -> std::io::Result<()>;
-    /// Pause/resume playback.
     fn toggle(&mut self) -> std::io::Result<()>;
-    /// Stop playback.
     fn stop(&mut self) -> std::io::Result<()>;
-    /// Skip to next track.
     fn next(&mut self) -> std::io::Result<()>;
-    /// Go to previous track.
     fn prev(&mut self) -> std::io::Result<()>;
-    /// Seek to an absolute position (seconds).
     fn seek(&mut self, seconds: f64) -> std::io::Result<()>;
-    /// Set volume (0-100).
     fn set_volume(&mut self, volume: f32) -> std::io::Result<()>;
-    /// Get current playback position (seconds).
     fn position(&self) -> std::io::Result<f64>;
-    /// Get track duration (seconds).
     fn duration(&self) -> std::io::Result<f64>;
-    /// Check if currently playing.
     fn is_playing(&self) -> bool;
+    fn finish_fade(&mut self);
 }
 
-/// Abstraction over search backends.
-/// Desktop: calls yt-dlp CLI.
-/// Android: runs bundled yt-dlp binary or alternative.
-pub trait SearchBackend: Send + Sync {
-    /// Search YouTube Music for a page of songs.
-    fn search_audio(&self, query: &str, page: usize) -> std::io::Result<Vec<Track>>;
-    /// Search YouTube for a page of videos.
-    fn search_video(&self, query: &str, page: usize) -> std::io::Result<Vec<Track>>;
-    /// Generate a radio queue from a seed track.
-    fn radio(&self, seed_id: &str, seed_is_video: bool) -> std::io::Result<Vec<Track>>;
+/// Desktop implementation: mpv process via IPC socket.
+pub(crate) struct DesktopBackend {
+    pub(crate) child: Option<Player>,
+    pub(crate) sock: Option<PathBuf>,
+    pub(crate) preload: Option<Preload>,
+    pub(crate) fade: Option<Fade>,
+    pub(crate) sock_n: u32,
 }
-
-/// Desktop implementation: mpv via Unix socket + yt-dlp CLI.
-pub struct DesktopBackend;
 
 impl DesktopBackend {
     pub fn new() -> Self {
-        Self
+        Self {
+            child: None,
+            sock: None,
+            preload: None,
+            fade: None,
+            sock_n: 0,
+        }
+    }
+
+    fn new_sock(&mut self) -> PathBuf {
+        self.sock_n += 1;
+        std::env::temp_dir().join(format!(
+            "ytm-iced-{}-{}",
+            std::process::id(),
+            self.sock_n
+        ))
+    }
+
+    fn kill_all(&mut self) {
+        if let Some(p) = self.child.take() {
+            p.kill();
+        }
+        if let Some(pre) = self.preload.take() {
+            pre.player.kill();
+        }
+        if let Some(f) = self.fade.take() {
+            f.out.kill();
+        }
     }
 }
-
-impl PlayerBackend for DesktopBackend {
-    fn start_playback(&mut self, track: &Track, start: f64, volume: f32) -> std::io::Result<()> {
-        // Desktop-specific spawn logic goes here (moved from player.rs)
-        unimplemented!()
-    }
-    fn toggle(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn stop(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn next(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn prev(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn seek(&mut self, seconds: f64) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn set_volume(&mut self, volume: f32) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn position(&self) -> std::io::Result<f64> {
-        Ok(0.0)
-    }
-    fn duration(&self) -> std::io::Result<f64> {
-        Ok(0.0)
-    }
-    fn is_playing(&self) -> bool {
-        false
-    }
-}
-
-impl SearchBackend for DesktopBackend {
-    fn search_audio(&self, query: &str, page: usize) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-    fn search_video(&self, query: &str, page: usize) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-    fn radio(&self, seed_id: &str, seed_is_video: bool) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-}
-
-/// Android implementation: libmpv embedded + bundled yt-dlp.
-pub struct AndroidBackend;
-
-impl PlayerBackend for AndroidBackend {
-    fn start_playback(&mut self, _track: &Track, _start: f64, _volume: f32) -> std::io::Result<()> {
-        unimplemented!() // Requires libmpv Android binding
-    }
-    fn toggle(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn stop(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn next(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn prev(&mut self) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn seek(&mut self, _seconds: f64) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn set_volume(&mut self, _volume: f32) -> std::io::Result<()> {
-        unimplemented!()
-    }
-    fn position(&self) -> std::io::Result<f64> {
-        Ok(0.0)
-    }
-    fn duration(&self) -> std::io::Result<f64> {
-        Ok(0.0)
-    }
-    fn is_playing(&self) -> bool {
-        false
-    }
-}
-
-impl SearchBackend for AndroidBackend {
-    fn search_audio(&self, _query: &str, _page: usize) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-    fn search_video(&self, _query: &str, _page: usize) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-    fn radio(&self, _seed_id: &str, _seed_is_video: bool) -> std::io::Result<Vec<Track>> {
-        unimplemented!()
-    }
-}
-
-/// Select the appropriate backend at compile time.
-#[cfg(target_os = "android")]
-pub type Backend = AndroidBackend;
 
 #[cfg(not(target_os = "android"))]
-pub type Backend = DesktopBackend;
+impl PlayerBackend for DesktopBackend {
+    fn start_playback(&mut self, track: &Track, start: f64, volume: f32) -> std::io::Result<()> {
+        self.kill_all();
+        let sock = self.new_sock();
+        match spawn_mpv(&sock, track, volume, start, false) {
+            Ok(child) => {
+                self.child = Some(Player { child, sock });
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn toggle(&mut self) -> std::io::Result<()> {
+        self.finish_fade();
+        if let Some(sock) = self.child.as_ref().map(|c| c.sock.clone()) {
+            mpv_async(sock, json!(["cycle", "pause"]));
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> std::io::Result<()> {
+        self.kill_all();
+        Ok(())
+    }
+
+    fn next(&mut self) -> std::io::Result<()> {
+        Ok(()) // Handled by engine.go_next()
+    }
+
+    fn prev(&mut self) -> std::io::Result<()> {
+        Ok(()) // Handled by engine.prev()
+    }
+
+    fn seek(&mut self, seconds: f64) -> std::io::Result<()> {
+        if let Some(sock) = self.child.as_ref().map(|c| c.sock.clone()) {
+            mpv_async(sock, json!(["seek", seconds.max(0.0), "absolute"]));
+        }
+        Ok(())
+    }
+
+    fn set_volume(&mut self, volume: f32) -> std::io::Result<()> {
+        if let Some(sock) = self.child.as_ref().map(|c| c.sock.clone()) {
+            mpv_async(sock, json!(["set_property", "volume", volume]));
+        }
+        Ok(())
+    }
+
+    fn position(&self) -> std::io::Result<f64> {
+        if let Some(sock) = self.child.as_ref().map(|c| c.sock.clone()) {
+            if let Ok(v) = mpv_cmd(&sock, json!(["get_property", "time-pos"])) {
+                if let Some(p) = v.as_f64() {
+                    return Ok(p);
+                }
+            }
+        }
+        Ok(0.0)
+    }
+
+    fn duration(&self) -> std::io::Result<f64> {
+        if let Some(sock) = self.child.as_ref().map(|c| c.sock.clone()) {
+            if let Ok(v) = mpv_cmd(&sock, json!(["get_property", "duration"])) {
+                if let Some(d) = v.as_f64() {
+                    return Ok(d);
+                }
+            }
+        }
+        Ok(0.0)
+    }
+
+    fn is_playing(&self) -> bool {
+        false // TODO: track playing state
+    }
+
+    fn finish_fade(&mut self) {}
+}
+
+impl Default for DesktopBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Android implementation: mpv via FFI.
+#[cfg(target_os = "android")]
+pub struct AndroidBackend {
+    player: Option<crate::player::android_player::AndroidPlayer>,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidBackend {
+    pub fn new() -> Self {
+        Self { player: None }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl PlayerBackend for AndroidBackend {
+    fn start_playback(&mut self, track: &Track, start: f64, volume: f32) -> std::io::Result<()> {
+        if self.player.is_none() {
+            self.player = Some(crate::player::android_player::AndroidPlayer::new()?);
+        }
+        self.player.as_mut().unwrap().start_playback(track, start, volume)
+    }
+    fn toggle(&mut self) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.toggle()
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "No player"))
+        }
+    }
+    fn stop(&mut self) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.stop()
+        } else {
+            Ok(())
+        }
+    }
+    fn next(&mut self) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.next()
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "No player"))
+        }
+    }
+    fn prev(&mut self) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.prev()
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "No player"))
+        }
+    }
+    fn seek(&mut self, seconds: f64) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.seek(seconds)
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "No player"))
+        }
+    }
+    fn set_volume(&mut self, volume: f32) -> std::io::Result<()> {
+        if let Some(p) = &mut self.player {
+            p.set_volume(volume)
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "No player"))
+        }
+    }
+    fn position(&self) -> std::io::Result<f64> {
+        if let Some(p) = &self.player {
+            p.position()
+        } else {
+            Ok(0.0)
+        }
+    }
+    fn duration(&self) -> std::io::Result<f64> {
+        if let Some(p) = &self.player {
+            p.duration()
+        } else {
+            Ok(0.0)
+        }
+    }
+    fn is_playing(&self) -> bool {
+        if let Some(p) = &self.player {
+            p.is_playing()
+        } else {
+            false
+        }
+    }
+    fn finish_fade(&mut self) {}
+}

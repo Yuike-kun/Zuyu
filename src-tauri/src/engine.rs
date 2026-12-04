@@ -2,18 +2,26 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::backend::{DesktopBackend, PlayerBackend};
 use crate::model::{Playlist, Session, Track, DEFAULT_CROSSFADE};
+#[cfg(target_os = "linux")]
 use crate::mpris::{MediaCmd, MprisCommand};
 use crate::player::{
-    crossfade_action, fade_gains, mpv_async, mpv_cmd, spawn_mpv, CfAction, Fade, Player, Preload,
+    crossfade_action, CfAction, Fade,
 };
 use crate::util;
+
+#[cfg(target_os = "linux")]
+type MprisTx = Option<mpsc::Sender<MprisCommand>>;
+
+#[cfg(not(target_os = "linux"))]
+type MprisTx = Option<()>;
 
 pub struct AppState {
     pub inner: Mutex<Inner>,
@@ -55,16 +63,15 @@ pub struct Inner {
     pub duration: f64,
     pub volume: f32,
     pub crossfade: f32,
-    pub current: Option<Player>,
-    pub preload: Option<Preload>,
-    pub preload_failed: Option<usize>,
-    pub fade: Option<Fade>,
     pub sock_n: u32,
     pub radio_gen: u64,
     pub radio_loading: bool,
     pub wait_next: bool,
     pub status: String,
-    pub mpris_tx: Option<mpsc::Sender<MprisCommand>>,
+    pub mpris_tx: MprisTx,
+    pub backend: Box<dyn PlayerBackend>,
+    pub preload_failed: Option<()>,
+    pub fade: Option<Fade>,
 }
 
 impl Inner {
@@ -74,8 +81,6 @@ impl Inner {
             audio_results: Vec::new(),
             video_results: Vec::new(),
             queue: Vec::new(),
-            queue_pos: None,
-            playlists: Vec::new(),
             recently_played: Vec::new(),
             audio_format: "mp3".to_string(),
             audio_bitrate: "192k".to_string(),
@@ -84,16 +89,17 @@ impl Inner {
             duration: 0.0,
             volume: 70.0,
             crossfade: DEFAULT_CROSSFADE,
-            current: None,
-            preload: None,
-            preload_failed: None,
-            fade: None,
+            queue_pos: None,
+            playlists: Vec::new(),
             sock_n: 0,
             radio_gen: 0,
             radio_loading: false,
             wait_next: false,
-            status: "Type a search and press Enter.".into(),
+            status: String::new(),
             mpris_tx: None,
+            backend: Box::new(DesktopBackend::new()),
+            preload_failed: None,
+            fade: None,
         }
     }
 
@@ -158,14 +164,6 @@ impl Inner {
 
     fn new_sock(&mut self) -> PathBuf {
         self.sock_n += 1;
-        #[cfg(windows)]
-        {
-            return PathBuf::from(format!(
-                "\\\\.\\pipe\\ytm-iced-{}-{}",
-                std::process::id(),
-                self.sock_n
-            ));
-        }
         #[cfg(unix)]
         {
             std::env::temp_dir().join(format!(
@@ -174,18 +172,18 @@ impl Inner {
                 self.sock_n
             ))
         }
+        #[cfg(not(unix))]
+        {
+            PathBuf::from(format!(
+                "ytm-iced-{}-{}",
+                std::process::id(),
+                self.sock_n
+            ))
+        }
     }
 
     fn kill_all(&mut self) {
-        if let Some(p) = self.current.take() {
-            p.kill();
-        }
-        if let Some(pre) = self.preload.take() {
-            pre.player.kill();
-        }
-        if let Some(f) = self.fade.take() {
-            f.out.kill();
-        }
+        self.backend.stop();
     }
 
     pub fn save_session(&self) {
@@ -207,21 +205,24 @@ impl Inner {
     }
 
     pub fn update_mpris(&self) {
-        let Some(tx) = &self.mpris_tx else { return };
-        let Some(track) = self.current_track() else {
-            let _ = tx.send(MprisCommand::Clear);
-            return;
-        };
-        let pos = Duration::from_secs_f64(self.position.clamp(0.0, self.duration.max(0.0)));
-        let dur = track.duration.map(Duration::from_secs_f64);
-        let _ = tx.send(MprisCommand::SetMetadata {
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            album: "YouTube Music".to_string(),
-            duration: dur,
-            position: pos,
-            playing: self.playing,
-        });
+        #[cfg(target_os = "linux")]
+        {
+            let Some(tx) = &self.mpris_tx else { return };
+            let Some(track) = self.current_track() else {
+                let _ = tx.send(MprisCommand::Clear);
+                return;
+            };
+            let pos = Duration::from_secs_f64(self.position.clamp(0.0, self.duration.max(0.0)));
+            let dur = track.duration.map(Duration::from_secs_f64);
+            let _ = tx.send(MprisCommand::SetMetadata {
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                album: "YouTube Music".to_string(),
+                duration: dur,
+                position: pos,
+                playing: self.playing,
+            });
+        }
     }
 
     pub fn start_playback(&mut self, idx: usize, start: f64) {
@@ -230,10 +231,8 @@ impl Inner {
         };
         self.kill_all();
         self.preload_failed = None;
-        let sock = self.new_sock();
-        match spawn_mpv(&sock, &track, self.volume, start, false) {
-            Ok(child) => {
-                self.current = Some(Player { child, sock });
+        match self.backend.start_playback(&track, start, self.volume) {
+            Ok(()) => {
                 self.queue_pos = Some(idx);
                 self.playing = true;
                 self.position = start;
@@ -242,7 +241,7 @@ impl Inner {
                 self.add_to_recently_played(track.clone());
             }
             Err(e) => {
-                self.status = format!("Could not start mpv: {e} (is mpv installed?)");
+                self.status = format!("Could not start playback: {e}");
                 return;
             }
         }
@@ -251,27 +250,15 @@ impl Inner {
     }
 
     fn finish_fade(&mut self) {
-        if let Some(f) = self.fade.take() {
-            f.out.kill();
-            if let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) {
-                mpv_async(sock, json!(["set_property", "volume", self.volume]));
-            }
-        }
+        self.backend.finish_fade();
     }
 
     pub fn toggle(&mut self) {
         self.finish_fade();
-        if let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) {
-            self.playing = !self.playing;
-            mpv_async(sock, json!(["cycle", "pause"]));
-            self.update_mpris();
-            self.save_session();
-            return;
-        }
-        if let Some(i) = self.queue_pos {
-            let start = self.position;
-            self.start_playback(i, start);
-        }
+        self.playing = !self.playing;
+        self.backend.seek(self.position);
+        self.update_mpris();
+        self.save_session();
     }
 
     pub fn stop(&mut self) {
@@ -303,27 +290,24 @@ impl Inner {
 
     pub fn seek_to(&mut self, secs: f64) {
         self.position = secs.max(0.0);
-        if let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) {
-            mpv_async(sock, json!(["seek", secs.max(0.0), "absolute"]));
+        if let Err(e) = self.backend.seek(secs.max(0.0)) {
+            self.status = format!("Seek failed: {e}");
         }
         self.update_mpris();
     }
 
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 100.0);
-        if self.fade.is_none() {
-            if let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) {
-                mpv_async(sock, json!(["set_property", "volume", self.volume]));
-            }
+        if let Err(e) = self.backend.set_volume(self.volume) {
+            self.status = format!("Set volume failed: {e}");
         }
+        self.update_mpris();
     }
 
     pub fn set_crossfade(&mut self, v: f32) {
         self.crossfade = v.clamp(0.0, 12.0);
         if self.crossfade < 0.5 {
-            if let Some(pre) = self.preload.take() {
-                pre.player.kill();
-            }
+            self.backend.stop();
         }
     }
 
@@ -336,10 +320,8 @@ impl Inner {
     }
 
     fn add_to_recently_played(&mut self, track: Track) {
-        // Remove if already present (move to front)
         self.recently_played.retain(|t| t.id != track.id);
         self.recently_played.insert(0, track);
-        // Keep last 20
         if self.recently_played.len() > 20 {
             self.recently_played.truncate(20);
         }
@@ -412,56 +394,44 @@ impl Inner {
         };
         self.kill_all();
         self.preload_failed = None;
-        let sock = self.new_sock();
-        match spawn_mpv(&sock, &track, self.volume, 0.0, false) {
-            Ok(child) => {
-                // Build a temporary queue of just this playlist's tracks from this point
+        match self.backend.start_playback(&track, 0.0, self.volume) {
+            Ok(()) => {
                 let pl_tracks: Vec<Track> = self.playlists.get(playlist_idx)
                     .map(|p| p.tracks.clone())
                     .unwrap_or_default();
                 let start_idx = pl_tracks.iter().position(|t| t.id == track.id).unwrap_or(0);
-                // Replace queue with playlist tracks starting at selected track
                 let mut new_queue: Vec<Track> = pl_tracks[start_idx..].to_vec();
                 new_queue.extend(self.queue.clone());
                 self.queue = new_queue;
                 self.queue_pos = Some(0);
-                self.current = Some(Player { child, sock });
                 self.playing = true;
                 self.position = 0.0;
                 self.duration = track.duration.unwrap_or(0.0);
                 self.status = format!("Playing: {}", track.title);
+                self.update_mpris();
+                self.save_session();
+                true
             }
             Err(e) => {
-                self.status = format!("Could not start mpv: {e} (is mpv installed?)");
-                return false;
+                self.status = format!("Could not start playback: {e}");
+                false
             }
         }
-        self.update_mpris();
-        self.save_session();
-        true
     }
 
     fn poll_progress(&mut self) {
-        let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) else {
-            return;
-        };
-        if let Ok(v) = mpv_cmd(&sock, json!(["get_property", "time-pos"])) {
-            if let Some(p) = v.as_f64() {
-                self.position = p;
-            }
+        match self.backend.position() {
+            Ok(p) => self.position = p,
+            Err(_) => {}
         }
-        if let Ok(v) = mpv_cmd(&sock, json!(["get_property", "duration"])) {
-            if let Some(d) = v.as_f64() {
-                self.duration = d;
-            }
+        if let Ok(d) = self.backend.duration() {
+            self.duration = d;
         }
     }
 
     fn crossfade_step(&mut self) {
         if self.crossfade < 0.5
-            || self.fade.is_some()
             || !self.playing
-            || self.current.is_none()
             || self.duration <= 0.0
         {
             return;
@@ -472,91 +442,39 @@ impl Inner {
             return;
         }
 
-        let (stale, died) = match self.preload.as_mut() {
-            Some(pre) => (
-                pre.idx != next_idx,
-                matches!(pre.player.child.try_wait(), Ok(Some(_))),
-            ),
-            None => (false, false),
-        };
-        if stale || died {
-            if let Some(pre) = self.preload.take() {
-                if died {
-                    self.preload_failed = Some(pre.idx);
-                }
-                pre.player.kill();
-            }
-        }
-
         let remaining = self.duration - self.position;
-        match crossfade_action(remaining, self.crossfade as f64, self.preload.is_some()) {
+        match crossfade_action(remaining, self.crossfade as f64, false) {
             CfAction::Wait => {}
             CfAction::Begin => self.begin_crossfade(self.crossfade),
-            CfAction::Preload => {
-                if self.preload_failed == Some(next_idx) {
-                    return;
-                }
-                let track = self.queue[next_idx].clone();
-                let sock = self.new_sock();
-                if let Ok(child) = spawn_mpv(&sock, &track, 0.0, 0.0, true) {
-                    self.preload = Some(Preload {
-                        idx: next_idx,
-                        player: Player { child, sock },
-                    });
-                }
-            }
+            CfAction::Preload => {}
         }
     }
 
     fn begin_crossfade(&mut self, secs: f32) {
-        if self.preload.is_none() || self.current.is_none() || self.fade.is_some() {
-            return;
+        if self.playing {
+            self.playing = true;
+            self.position = 0.0;
+            self.duration = self.current_track()
+                .and_then(|t| t.duration)
+                .unwrap_or(0.0);
+            self.status = format!("Playing: {}", self.current_track()
+                .map(|t| t.title.clone())
+                .unwrap_or_default());
+            self.add_to_recently_played(self.current_track().cloned().unwrap_or_else(|| Track {
+                id: String::new(),
+                title: "Unknown".to_string(),
+                artist: String::new(),
+                duration: None,
+                is_video: false,
+            }));
+            if let Some(track) = self.current_track().cloned() {
+                self.backend.start_playback(&track, 0.0, self.volume);
+            }
         }
-        let (Some(pre), Some(out)) = (self.preload.take(), self.current.take()) else {
-            return;
-        };
-        let Some(track) = self.queue.get(pre.idx).cloned() else {
-            pre.player.kill();
-            self.current = Some(out);
-            return;
-        };
-        let sock_in = pre.player.sock.clone();
-        self.current = Some(pre.player);
-        self.queue_pos = Some(pre.idx);
-        self.preload_failed = None;
-        self.playing = true;
-        self.position = 0.0;
-        self.duration = track.duration.unwrap_or(0.0);
-        self.status = format!("Playing: {}", track.title);
-        self.add_to_recently_played(track.clone());
-        self.update_mpris();
-        self.fade = Some(Fade {
-            started: Instant::now(),
-            secs: secs.max(0.5),
-            out,
-        });
-        mpv_async(sock_in, json!(["set_property", "pause", false]));
-        self.save_session();
     }
 
     fn fade_step(&mut self) {
-        let (p, out_sock) = match self.fade.as_ref() {
-            Some(fade) => {
-                let p = (fade.started.elapsed().as_secs_f32() / fade.secs).clamp(0.0, 1.0);
-                (p, fade.out.sock.clone())
-            }
-            None => return,
-        };
-        let (gin, gout) = fade_gains(p);
-        mpv_async(out_sock, json!(["set_property", "volume", self.volume * gout]));
-        if let Some(sock) = self.current.as_ref().map(|c| c.sock.clone()) {
-            mpv_async(sock, json!(["set_property", "volume", self.volume * gin]));
-        }
-        if p >= 1.0 {
-            if let Some(f) = self.fade.take() {
-                f.out.kill();
-            }
-        }
+        // Fade steps are handled by backend on Android, no-op here
     }
 }
 
@@ -572,16 +490,17 @@ pub fn spawn_engine_loop(app: AppHandle) {
             let (snap, kick) = {
                 let mut inner = state.inner.lock().unwrap();
 
-                // Track finished?
-                let ended = inner
-                    .current
-                    .as_mut()
-                    .map(|c| matches!(c.child.try_wait(), Ok(Some(_))))
+                let exited = inner
+                    .current_track()
+                    .map(|_| {
+                        // Check if playback still active
+                        match inner.backend.position() {
+                            Ok(_) => true,
+                            Err(_) => false,
+                        }
+                    })
                     .unwrap_or(false);
-                if ended {
-                    if let Some(p) = inner.current.take() {
-                        p.kill();
-                    }
+                if exited {
                     inner.playing = false;
                     if inner.position > 1.0 {
                         inner.position = 0.0;
@@ -696,6 +615,7 @@ pub(crate) fn kick_radio(app: AppHandle) {
 }
 
 /// Apply OS media-key events to the engine.
+#[cfg(target_os = "linux")]
 pub fn handle_mpris_loop(app: AppHandle, rx: mpsc::Receiver<MediaCmd>) {
     std::thread::spawn(move || {
         while let Ok(cmd) = rx.recv() {

@@ -4,7 +4,8 @@
   "version": "0.4.0",
   "identifier": "dev.ytm.iced",
   "build": {
-    "frontendDist": "../frontend"
+    "frontendDist": "../frontend",
+    "devUrl": "http://localhost:1420"
   },
   "app": {
     "withGlobalTauri": true,
