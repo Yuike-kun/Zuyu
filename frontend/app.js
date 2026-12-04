@@ -327,6 +327,7 @@ function renderContent() {
   }
   if (tab === "audio" || tab === "video") {
     const list = tab === "video" ? state.video : state.audio;
+    console.log("[ytm] renderContent: tab=", tab, "list.length=", list.length, "state.audio=", state.audio.length, "state.video=", state.video.length);
     if (!list.length) {
       if (!state.query.trim()) {
         $.content.innerHTML = emptyState(
@@ -347,6 +348,7 @@ function renderContent() {
     const rows = list
       .map((t, i) => {
         const active = t.id === aid;
+        const sourceBadge = tab === "video" ? "📺" : "🎵";
         return `<div class="track ${active ? "active" : ""}" data-index="${i}" data-source="${tab}" role="button" tabindex="0">
           <img class="cover" src="${coverUrl(t.id)}" loading="lazy" onerror="this.style.visibility='hidden'">
           <div class="track-main">
@@ -356,6 +358,7 @@ function renderContent() {
           <button class="btn-icon add-to-pl" data-index="${i}" data-source="${tab}" title="Add to playlist">${svg("playlist")}</button>
           <span class="playing-dot" aria-hidden="true"></span>
           <div class="track-dur">${fmtDur(t.duration)}</div>
+          <span class="source-badge">${sourceBadge}</span>
         </div>`;
       })
       .join("");
@@ -894,11 +897,12 @@ function submitSearch() {
   state.query = q;
   document.getElementById("searchHistoryDropdown").classList.remove("open");
   // Always show the results view, even if the user was on Settings/Debug.
-  const source = state.tab === "video" ? "video" : "audio";
-  if (state.tab !== source) {
-    state.tab = source;
+  if (state.tab !== "audio" && state.tab !== "video") {
+    state.tab = "audio";
     renderTabs();
   }
+  const source = state.tab;
+  console.log("[ytm] submitSearch: tab=", state.tab, "source=", source);
   state.exhausted = { audio: false, video: false };
   state.page = { audio: 0, video: 0 };
   setLocalStatus(`Searching "${q}"…`, 120000);
@@ -1038,6 +1042,7 @@ async function addSelectedToPlaylist(playlistIdx) {
 function selectTab(id) {
   if (state.tab === id) return;
   state.tab = id;
+  document.title = "ytm-iced [" + id + "]";
   if (id === "debug") startDebug();
   else stopDebug();
   renderTabs();

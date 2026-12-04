@@ -91,6 +91,7 @@ pub(crate) fn fade_gains(p: f32) -> (f32, f32) {
 }
 
 /// Start mpv for a track. `paused` + volume 0 is how the next track is preloaded for crossfade.
+/// Resolves the YouTube video ID to a direct stream URL so mpv doesn't need ytdl_hook (no Python).
 pub(crate) fn spawn_mpv(
     sock: &Path,
     track: &Track,
@@ -100,19 +101,25 @@ pub(crate) fn spawn_mpv(
 ) -> std::io::Result<Child> {
     #[cfg(unix)]
     let _ = std::fs::remove_file(sock);
+
+    // Resolve YouTube video ID to a direct stream URL (no ytdl_hook / no Python needed).
+    let rt = tokio::runtime::Runtime::new().map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::Other, format!("tokio runtime: {e}"))
+    })?;
+    let stream_url = rt
+        .block_on(crate::search::resolve_youtube_stream(&track.id))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
     let mut args: Vec<String> = vec![
         "--no-terminal".into(),
         format!("--volume={volume}"),
-        "--ytdl-raw-options=force-ipv4=".into(),
         format!("--input-ipc-server={}", sock.display()),
     ];
     if track.is_video {
         // Video: let mpv create its own window for video output.
-        args.push("--ytdl-format=best".into());
     } else {
         // Audio: no video.
         args.push("--no-video".into());
-        args.push("--ytdl-format=bestaudio/best".into());
     }
     #[cfg(target_os = "windows")]
     args.push("--ao=wasapi".into());
@@ -124,7 +131,7 @@ pub(crate) fn spawn_mpv(
     if start > 1.0 {
         args.push(format!("--start={start:.1}"));
     }
-    args.push(format!("https://www.youtube.com/watch?v={}", track.id));
+    args.push(stream_url);
 
     let mpv_path = crate::util::find_mpv()?;
     Command::new(mpv_path)

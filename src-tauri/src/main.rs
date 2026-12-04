@@ -39,9 +39,6 @@ fn main() {
                     if let Err(e) = util::ensure_mpv().await {
                         eprintln!("Failed to download mpv: {e}");
                     }
-                    if let Err(e) = util::ensure_yt_dlp().await {
-                        eprintln!("Failed to download yt-dlp: {e}");
-                    }
                 });
             });
 

@@ -27,6 +27,7 @@ pub async fn search(
     } else {
         crate::search::search_audio(query.clone(), page).await?
     };
+    eprintln!("[ytm] search command: {} tracks returned for '{}' (source={})", tracks.len(), query, source);
 
     let snap = {
         let mut inner = state.inner.lock().unwrap();
@@ -47,6 +48,7 @@ pub async fn search(
                 .collect();
             list.extend(fresh);
         }
+        eprintln!("[ytm] command: audio_results={} video_results={} source={}", inner.audio_results.len(), inner.video_results.len(), source);
         inner.status = format!(
             "{} audio · {} video",
             inner.audio_results.len(),
